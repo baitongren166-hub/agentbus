@@ -4,14 +4,17 @@
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
-  const PAGES = [["base", "基地", "base"], ["chat", "聊天室", "chat"], ["office", "办公室", "office"], ["team", "队员", "team"], ["playbook", "经验", "skills"], ["quests", "任务", "quests"], ["report", "战报", "report"], ["feishu", "飞书", "mobile"], ["settings", "设置", "settings"]];
+  // 悬浮窗管“现在”，主窗口管“细看和设置”：左栏里没有和悬浮窗重复的页
+  const NAV = [["log", "记录", "clock"], ["base", "基地", "base"], ["report", "消耗", "spend"], ["focus", "专注", "capsule"], ["memory", "记忆", "skills"], ["settings", "设置", "settings"]];
+  const PAGES = [...NAV, ["desk"], ["rota"], ["office"], ["hero"], ["feishu"]];
+  const UNDER = { desk: "log", rota: "base", office: "base", hero: "base", feishu: "settings" };
   const CAT_IC = { coord: "🧭", writing: "✍️", editing: "📝", lang: "🌐", visual: "🎨", av: "🎬", computer: "🖱️", research: "🔎",
     assets: "🧺", dev: "💻", office: "📊", ops: "📣", edu: "🎓", ideation: "💡" };
   const SEATS = [[20, 62], [50, 62], [80, 62], [20, 97.5], [50, 97.5], [80, 97.5]]; // 办公室 6 个工位（x%, 底边 y%）
   const MAX_SEATS = SEATS.length;
 
   let S = null, CAT = null, es = null, dragging = null;
-  let route = { page: "base", id: null }, painted = {};
+  let route = { page: "log", id: null }, painted = {};
   const prevState = new Map();
   const ui = { q: "", qAgent: "", openRun: null, batch: null, openCat: null };
   let questsCache = { t: 0, key: "", list: [] };
@@ -21,7 +24,7 @@
   // 页面藏起来 20 秒（比如右侧浏览器收起）就换到空页面 sleep.html，省掉立绘和动画图层的内存；再显示时它会跳回来。
   // 应用里的主窗口关掉就直接销毁了（见 app/src-tauri/src/main.rs），用不到这个
   let sleepT = null;
-  const sleepSoon = () => { clearTimeout(sleepT); sleepT = setTimeout(() => { es && es.close(); location.replace("/sleep.html" + (location.hash || "#base")); }, 20000); };
+  const sleepSoon = () => { clearTimeout(sleepT); sleepT = setTimeout(() => { es && es.close(); location.replace("/sleep.html" + (location.hash || "#log")); }, 20000); };
   document.addEventListener("visibilitychange", () => (document.hidden ? sleepSoon() : clearTimeout(sleepT)));
   if (document.hidden) sleepSoon(); // 应用启动 / 重新加载时主窗口本来就藏着：不会再收到“藏起来”的事件
   function connect() {
@@ -49,10 +52,10 @@
     const L = (S && S.offices) || [];
     return (ui.baseOffice && L.find(o => o.id === ui.baseOffice)) || L.find(o => o.active) || L.find(o => o.id === S.lead) || L[0] || null;
   };
-  const seatsOf = o => o ? o.lineup.office.map(A) : office();                     // 工位上的：这间办公室的战备
-  const loungeOf = o => o ? S.agents.filter(a => a.installed && a.billing !== "manual" && a.id !== o.agent && a.id !== "claude" && !o.lineup.office.includes(a.id)) : lounge();
-  const lounge = () => S.agents.filter(a => a.place === "lounge" && a.installed);
-  const recruits = () => S.agents.filter(a => !a.installed);
+  const seatsOf = o => o?.lineup ? o.lineup.office.map(A) : office();                     // 工位上的：这间办公室的战备
+  const loungeOf = o => o ? S.agents.filter(a => (a.installed || a.direct || a.open_via?.length) && a.billing !== "manual" && a.id !== o.agent && a.id !== "claude" && !o.lineup.office.includes(a.id)) : lounge();
+  const lounge = () => S.agents.filter(a => a.place === "lounge" && (a.installed || a.direct || a.open_via?.length));
+  const recruits = () => S.agents.filter(a => !a.installed && !a.direct && !a.open_via?.length);
 
   function toast(text, ic = "check") {
     $$(".toast").forEach(t => t.remove());
@@ -67,42 +70,84 @@
   function onState(s) {
     if (ui.lock && Date.now() < ui.lock.until) { const x = s.agents.find(a => a.id === ui.lock.id); if (x) x.jobs = { ...ui.lock.jobs }; }
     const first = !S, projChanged = S && S.project !== s.project;
-    S = s;
-    applyTheme(s.settings.theme);
+    for (const a of s.agents) if (!STATE[a.state]) a.state = "off";
+    S = s; ABFig.feed(s);
+    applySkin(s.settings);
     I18N.sync(s.settings.lang); // 语言和服务端存的不一样就重新加载
     // 第一次打开：先自动装配（看本机有哪些 agent、各自适合干什么），再接新手引导
     if (first && !s.settings.setup_done) setTimeout(() => setupWizard(), 600);
     else if (first && !s.settings.tour_done) setTimeout(() => { if (tourI < 0) tourStart(); }, 900);
-    // 左下角：现在是谁在当主位（项目不用手动管了，跟着窗口所在的文件夹走），点一下进它的办公室
-    const bo = baseOffice(), ld = bo ? A(bo.agent) : s.lead ? A(s.lead) : null; // 跟着基地当前显示的办公室走
-    $("#proj").innerHTML = ld ? `${avatar(ld, 30)}<b>${esc(ld.name)}</b><small>主位 · 办公室</small>` : `<span class="proj-ic">${icon("office")}</span><b>办公室</b><small>还没人接入</small>`;
-    $("#proj").title = "进主位的办公室";
-    const qn = $(`.nav[data-page="quests"]`), b = qn.querySelector(".badge");
+    const qn = $(`.nav[data-page="log"]`), b = qn.querySelector(".badge");
     if (s.running.length) (b || qn.appendChild(Object.assign(document.createElement("span"), { className: "badge" }))).textContent = s.running.length; else b && b.remove();
+    $(`.nav[data-page="settings"]`).classList.toggle("dot", !!s.update?.available);
     if (first || projChanged) go(); else if (!dragging) paint();
-    if ((route.page === "chat" || route.page === "base") && s.chat_rev !== ui.chatRev) { ui.chatRev = s.chat_rev; loadChat(); }
+    if (route.page === "chat" && s.chat_rev !== ui.chatRev) { ui.chatRev = s.chat_rev; loadChat(); }
   }
 
   // ---------- 路由 ----------
   function go() {
-    const [p, id] = (location.hash || "#base").slice(1).split("/");
-    route = { page: PAGES.some(x => x[0] === p) || p === "hero" ? p : "base", id: id ? decodeURIComponent(id) : null };
-    $$(".nav").forEach(n => n.classList.toggle("on", n.dataset.page === (route.page === "hero" ? "team" : route.page)));
+    const [p, id] = (location.hash || "#log").slice(1).split("/");
+    const to = { quests: "log", team: "base" }[p] || p; // 旧链接
+    route = { page: PAGES.some(x => x[0] === to) ? to : "log", id: id ? decodeURIComponent(id) : null };
+    $$(".nav").forEach(n => { const on = n.dataset.page === (UNDER[route.page] || route.page); n.classList.toggle("on", on); on ? n.setAttribute("aria-current", "page") : n.removeAttribute("aria-current"); });
+    document.body.dataset.page = route.page;
     painted = {};
     $("#page").innerHTML = "";
     $("#main").scrollTop = 0;
     if (S) paint();
   }
   window.addEventListener("hashchange", () => { ui.openCat = null; closePop(); go(); });
-  for (const [id, label, ic] of PAGES) { const n = $(`.nav[data-page="${id}"]`); n.innerHTML = icon(ic) + `<span>${label}</span>`; }
+  for (const [id, label, ic] of NAV) { const n = $(`.nav[data-page="${id}"]`); n.innerHTML = icon(ic) + `<span>${label}</span>`; }
 
-  function paint() { Promise.resolve(({ base: pBase, office: pOffice, chat: pChat, team: pTeam, hero: pHero, playbook: pPlaybook, quests: pQuests, report: pReport, feishu: pFeishu, settings: pSettings })[route.page]()).then(() => tick()); }
+  let logView = null;
+  function pLog() {
+    shell('<div id="log"></div>');
+    const root = $("#log");
+    if (!root._log) root._log = logView = new ABMain.Log(root, S, route.id); else root._log.sync(S);
+  }
+  function workbench() {
+    const k=route.page,sp={report:"spend"}[k]||k;
+    shell(`<div class="dk-whole ${["focus","report"].includes(k)?"ac-whole":""}">${k==="memory"?'<div id="main-ask" class="ask-main"></div>':""}<div id="main-desk"></div>${k==="focus"?'<div id="focus-more"></div>':""}</div>`);
+    const root=$("#main-desk");
+    if(k==="memory")ABDesk.mount($("#main-ask"),S,"ask","",true);
+    const fresh=!root.dataset.opened,add=k==="desk"&&route.id==="new";
+    ABDesk.mount(root,S,sp,fresh&&!add?route.id||"":"",true);
+    root.dataset.opened="1";
+    if(k==="focus"&&!$("#focus-more")._fh)$("#focus-more")._fh=new ABMain.Focus($("#focus-more"));
+    if(fresh&&add){let n=0;const t=setInterval(()=>{const b=root.querySelector('[data-dk="new"]');if(b){b.click();clearInterval(t);}else if(++n>40||!root.isConnected)clearInterval(t);},80);}
+  }
+  function paint() { Promise.resolve(({ log:pLog, base:pTeam, rota:pRota, desk:workbench, focus:workbench,memory:workbench, office: pOffice, hero: pHero, report: workbench, feishu: pFeishu, settings: pSettings })[route.page]()).then(() => tick()); }
   function part(key, el, html) { if (el && painted[key] !== html) { painted[key] = html; el.innerHTML = html; return true; } return false; }
-  function shell(html) { if (!painted.__shell) { $("#page").innerHTML = html; painted.__shell = true; } }
+  // 设置和它的子页共用一列导航：当前在哪、怎么去别的页，一直看得见
+  const SET_TABS = [["hud", "悬浮窗"], ["general", "通用"], ["connect", "接入"], ["wallet", "供应商"], ["sched", "调度"], ["chat", "聊天室"], ["about", "关于"]];
+  const SET_NAV = [["界面", ["hud", "general"]], ["协作", ["connect", "wallet", "sched", "chat", "feishu"]], ["其他", ["about"]]];
+  const TEAM_NAV = [["base", "全部队员"], ["rota", "排班"], ["office", "办公室"]];
+  function subNav() {
+    const at = route.page;
+    if (at !== "settings" && at !== "feishu") return "";
+    const link = (href, t, on) => `<a href="#${href}" class="${on ? "on" : ""}" ${on ? 'aria-current="page"' : ""}>${t}</a>`, name = Object.fromEntries([...SET_TABS, ["feishu", "飞书"]]);
+    return `<nav class="sidenav" aria-label="设置导航">${SET_NAV.map(([h, l]) => `<span>${h}</span>` + l.map(k => k === "feishu" ? link(k, name[k], at === k) : link("settings/" + k, name[k], at === "settings" && setTab() === k)).join("")).join("")}</nav>`;
+  }
+  const teamNav = () => `<nav class="seg team-nav" aria-label="队员">${TEAM_NAV.map(([k, t]) => `<a href="#${k}" class="${route.page === k ? "on" : ""}" ${route.page === k ? 'aria-current="page"' : ""}>${t}</a>`).join("")}</nav>`;
+  // 设置看哪一组：地址里指定的优先（悬浮窗「手动配置」会直接跳到 #settings/connect），否则是上次看的
+  function setTab() {
+    const known = t => SET_TABS.some(x => x[0] === t);
+    if (known(route.id)) { ui.setTab = route.id; try { localStorage.setItem("setTab", route.id); } catch {} }
+    ui.setTab ??= (() => { try { const t = localStorage.getItem("setTab"); return known(t) ? t : "hud"; } catch { return "hud"; } })();
+    return ui.setTab;
+  }
+  function shell(html) {
+    if (painted.__shell) return;
+    const nav = subNav();
+    $("#page").innerHTML = nav ? `<div class="withnav">${nav}<div class="sub-main">${html}</div></div>` : html;
+    painted.__shell = true;
+    const on = $(".sidenav .on"); if (on) on.parentElement.scrollLeft = on.offsetLeft - 60;
+  }
 
   // ---------- 小组件 ----------
-  const ringAv = (a, size) => `<span class="ring ${a.state === "working" ? "working" : ""}">${avatar(a, size)}<i class="sdot" style="background:${STATE[a.state].c}"></i></span>`;
-  const statePill = a => `<span class="pill"><i class="dot" style="background:${STATE[a.state].c}"></i>${STATE[a.state].t}</span>`;
+  const ringAv = (a, size) => `<span class="ring ${a.state === "working" ? "working" : ""}">${avatar(a, size)}${AB.statusDots(a, "sdot")}</span>`;
+  const agentStatus = a => a.observed_only ? AB.externalStatus(a) : a.client_label ? a.state === "working" ? `${STATE[a.state].t} · ${a.client_label}` : a.state === "queued" ? STATE[a.state].t : a.client_label : STATE[a.state].t;
+  const statePill = a => `<span class="pill"><i class="dot" style="background:${STATE[a.state].c}"></i>${esc(agentStatus(a))}</span>`;
   const quotaPill = a => a.quota_text ? `<span class="pill ${a.billing === "deepseek" ? "gold" : a.billing === "codex" ? "hp" : ""}">${a.billing === "deepseek" ? icon("coin") : a.billing === "codex" ? icon("bolt") : ""}${esc(a.quota_text)}</span>` : "";
   const label = k => k.startsWith("cat:") ? (catName[k.slice(4)] || k.slice(4)) : k.slice(4);
   function skillPills(a, n = 3) {
@@ -139,10 +184,10 @@
   // ---------- 基地 ----------
   function mateHTML(a) {
     const typing = a.state === "working" ? `<div class="typing" title="${esc((a.acts[0] && a.acts[0].plain) || a.task || "")}"><i></i><i></i><i></i></div>` : "";
-    return `<div class="mate ${a.state}" data-drag="1" data-agent="${esc(a.id)}" title="${esc(a.name)} · ${STATE[a.state].t}${a.task ? "\n" + esc(a.task) : ""}">
+    return `<div class="mate ${a.state}" data-drag="1" data-agent="${esc(a.id)}" title="${esc(a.name)} · ${esc(agentStatus(a))}${a.task ? "\n" + esc(a.task) : ""}">
       ${typing}${figureHTML(a, "desk")}
-      ${a.state === "off" ? `<div class="zzz"><i>z</i><i>z</i><i>Z</i></div>` : ""}
-      <div class="tag ${a.id === viewLead() ? "lead" : ""}"><b>${a.id === viewLead() ? `<span class="crown">👑</span>` : `<i class="dot" style="background:${STATE[a.state].c}"></i>`}${esc(a.name)}${a.id === viewLead() ? `<em>主位</em>` : ""}</b>${a.quota_text ? `<small>${esc(a.quota_text)}</small>` : ""}</div></div>`;
+      ${a.state === "off" && !a.coordinating ? `<div class="zzz"><i>z</i><i>z</i><i>Z</i></div>` : ""}
+      <div class="tag ${a.id === viewLead() ? "lead" : ""}"><b><i class="dot" style="background:${STATE[a.state].c}"></i>${esc(a.name)}${a.id === viewLead() ? `<em>主位</em>` : ""}</b>${a.quota_text ? `<small>${esc(a.quota_text)}</small>` : ""}</div></div>`;
   }
   const openBtns = (a, cls = "") => `${a.open && a.open.app ? `<button class="btn ${cls} primary" data-open="${esc(a.id)}" data-how="app">${icon("open")}打开桌面端</button>` : ""}${a.open && a.open.cli ? `<button class="btn ${cls}" data-open="${esc(a.id)}" data-how="cli">${icon("quests")}打开 CLI</button>` : ""}`;
   // 部署：桌面版 / 命令行版各一行，装没装、打开、安装（或从桌面版接上）、卸载。招募弹窗和队员页共用
@@ -160,35 +205,26 @@
       : `<span class="small muted">没有一键安装</span>`);
     return `<div class="dp"><div class="dp-h">部署</div>${app || ""}${cli || ""}${c && !c.have ? `<p class="small muted dp-n">派活、聊天室要用命令行版；装好或接上后会自动来休息室报到</p>` : ""}</div>`;
   }
-  function leadHTML() {
-    const bo = baseOffice(), lid = bo ? bo.agent : S.lead; // 基地显示的那间办公室的主位
-    const a = lid && S.agents.find(x => x.id === lid);
-    if (!a) return `<div class="lead-card empty"><div><b>还没有主位</b><p>主位是负责统筹派活的 agent。到队员的战备页点“设为主位”。</p></div><a class="btn sm" href="#team">去设置</a></div>`;
-    return `<div class="lead-card" style="--c:${esc(a.color)}"><a class="lead-av" href="#hero/${encodeURIComponent(a.id)}">${ringAv(a, 56)}<span class="crown">👑</span></a>
-      <div class="lead-main"><div class="lead-t"><b>${esc(a.name)}</b><span class="pill accent">主位 · 统筹</span></div>
-        <p>${STATE[a.state].t}${a.task ? " · " + U(a.task) : ""}</p><div class="lead-act">${openBtns(a, "sm") || `<span class="small muted">本机没有它的桌面端或命令行</span>`}<button class="btn sm ghost" data-tour="lead">怎么派活</button></div></div></div>`;
-  }
-  function pBase() {
-    shell(`<div class="head"><div><h1>基地</h1><p id="base-sub"></p></div>
-        <div class="act"><div class="offpick" id="offpick"></div><button class="btn ghost" data-tour>新手引导</button><a class="btn" href="#team">${icon("team")}队员与职能</a></div></div>
-      <div class="upd-banner" id="upd-banner"></div>
-      <div class="base">
+  function pRota() {
+    shell(`<div class="head"><div><h1>基地</h1></div>${teamNav()}
+        <div class="act"><div class="offpick" id="offpick"></div></div></div>
+      <p class="page-note">拖人进办公室上阵，拖回休息室歇着。点一个人看他的状态。</p>
+      <div class="rota">
         <div class="scene-wrap"><div class="scene" id="scene"><div class="board" id="board"></div>
           ${SEATS.map(([x, y], i) => `<div class="seat ${i >= 3 ? "front" : ""}" data-seat="${i}" style="left:${x}%;top:${y}%"></div>`).join("")}</div></div>
-        <div class="base-top"><div class="card" id="lead"></div><div class="card minichat" id="mc"></div></div>
-        <div class="lounge-card" id="lounge"></div>
-        <div class="base-side"><div class="card" id="res"></div><div class="card" id="run"></div></div></div>`);
+        <div class="card lounge-card" id="lounge"></div>
+      </div>`);
     const bo = baseOffice(), off = seatsOf(bo);
-    $("#base-sub").innerHTML = bo ? `<b>${esc(bo.name)}</b> · 战备 ${off.length}/${lineupMax()} · 拖动队员换人 · <a class="lnk" href="#office/${encodeURIComponent(bo.id)}">数据和设置</a>` : `默认阵容 · ${off.length}/${MAX_SEATS} 位上阵`;
-    part("offpick", $("#offpick"), (S.offices || []).length > 0 ? `<span class="op-q" tabindex="0">?<span class="op-tip"><b>选办公室</b>每个在用 agentbus 的 agent 一间办公室（Claude 办公室、GPT 办公室…）。基地显示选中那间的战备：工位上是它派活时会用的队员，拖动就能调。<br><br><b>自动</b>：哪间有窗口在干活就显示哪间；带绿点的就是正在干活的。</span></span>`
+    part("offpick", $("#offpick"), (S.offices || []).length > 0 ? `<span class="op-q" tabindex="0">?<span class="op-tip"><b>选办公室</b>选中一间，查看它的主位和队员。自动跟随正在工作的办公室，绿点表示有活跃窗口。</span></span>`
       + `<button class="op ${!ui.baseOffice ? "on" : ""}" data-bo="" title="自动：显示正在干活的办公室">自动</button>` + (S.offices || []).map(o =>
       `<button class="op tile ${bo && bo.id === o.id ? "cur" : ""}" data-bo="${esc(o.id)}" title="${esc(o.name)}${o.active ? " · 有窗口在干活" : ""}">${avatar(A(o.agent), 24)}${o.active ? "<i></i>" : ""}</button>`).join("") : "");
-    // 看某间办公室时：第一个工位坐这间的主人（Q 版小人戴皇冠，不能拖、不能被换下），战备从第二个工位往后坐
-    const lead = leadSeated() ? A(bo.agent) : null, shown = lead ? [lead, ...off] : off;
+    // 看某间办公室时：第一个工位坐这间的主人（不能拖、不能被换下），战备从第二个工位往后坐
+    const lead=leadSeated()?A(bo.agent):null;
+    const shown=(lead?[lead,...off]:off).slice(0,MAX_SEATS);
     $$(".seat[data-seat]").forEach((seat, i) => {
       const a = shown[i];
       seat.classList.toggle("lead-desk", !!lead && i === 0);
-      const key = a ? JSON.stringify([a.id, a.state, a.quota_text, a.char, a.desk, S.art.desk, S.art.desk_work, (a.acts[0] || {}).plain, viewLead() === a.id]) : "empty";
+      const key = a ? JSON.stringify([a.id, a.state, a.client_label, a.quota_text, a.char, a.desk, S.art.desk, S.art.desk_work, (a.acts[0] || {}).plain, viewLead() === a.id]) : "empty";
       if (seat.dataset.key === key) return;
       const was = seat.dataset.agent;
       seat.dataset.key = key; seat.dataset.agent = a ? a.id : "";
@@ -197,36 +233,17 @@
       if (a && was !== undefined && was !== a.id) seat.querySelector(".mate").classList.add("drop-in");
     });
     for (const a of S.agents) { const prev = prevState.get(a.id); if (prev === "working" && a.state !== "working") cheer(a.id); prevState.set(a.id, a.state); }
-    const doing = S.running.map(r => ({ n: A(r.agent).name, t: r.task }));
+    const doing = S.running.filter(r=>!bo||r.frm===bo.agent).map(r => ({ n: A(r.agent).name, t: r.task }));
     part("board", $("#board"), `<h3>今日任务</h3>` + (doing.length ? `<ul>${doing.slice(0, 4).map(d => `<li><b>${esc(d.n)}</b> ${esc(d.t)}</li>`).join("")}</ul>` : `<div class="none">还没有进行中的任务</div>`));
     const lo = loungeOf(bo);
-    part("lounge", $("#lounge"), `<div class="lounge-head"><h2>${icon("sofa")}休息室</h2><span>拖进办公室上阵 · 拖回来休息</span><a class="more" href="#team">全部队员 ${icon("chev")}</a></div>
+    part("lounge", $("#lounge"), `<div class="lounge-head"><h2>${icon("sofa")}休息室</h2><span>拖进办公室上阵 · 拖回来休息</span><a class="more" href="#base">全部队员 ${icon("chev")}</a></div>
       <div class="lounge-room ${S.art.lounge ? "art" : ""}" ${S.art.lounge ? `style="background-image:url(${esc(S.art.lounge)})"` : ""}>
-        <div class="sofas">${lo.map(a => `<div class="couch ${a.state}" data-drag="1" data-agent="${esc(a.id)}" title="${esc(a.name)} · ${STATE[a.state].t}">${figureHTML(a, "sofa")}
+        <div class="sofas">${lo.map(a => `<div class="couch ${a.state}" data-drag="1" data-agent="${esc(a.id)}" title="${esc(a.name)} · ${esc(agentStatus(a))}">${figureHTML(a, "sofa")}
           <div class="tag"><b><i class="dot" style="background:${STATE[a.state].c}"></i>${esc(a.name)}</b></div></div>`).join("")}
-          ${recruits().length ? `<a class="couch recruit" href="#team" data-recruit-list title="还没安装的 agent，点一下招募"><span class="rc">${icon("plus")}</span><div class="tag"><b>招募</b><small>${recruits().length} 位</small></div></a>` : ""}
+          ${recruits().length ? `<a class="couch recruit" href="#base" data-recruit-list title="还没安装的 agent，点一下招募"><span class="rc">${icon("plus")}</span><div class="tag"><b>招募</b><small>${recruits().length} 位</small></div></a>` : ""}
           ${!lo.length ? `<div class="empty">休息室空空的</div>` : ""}</div></div>`);
-    part("lead", $("#lead"), leadHTML());
-    const up = S.update; // 有新版本：基地顶上提示
-    part("updb", $("#upd-banner"), up && up.available && !ui.updHide ? `<div class="upd">🎉 <b>有新版本 ${esc(up.latest)}</b><span>${esc(String(up.notes || up.name || "").split("\n").filter(Boolean)[0] || "")}</span>
-      <button class="btn sm primary" data-updgo="${esc(up.url || "")}">去下载</button><button class="ib" data-updhide title="先不更新">${icon("close")}</button></div>` : "");
-    if (!(document.activeElement && document.activeElement.id === "mc-text")) paintMiniChat(); // 正在小聊天框里打字时不重画
-    part("res", $("#res"), resourcesHTML());
-    part("run", $("#run"), runningHTML());
   }
-  function resourcesHTML() {
-    const c = S.quota.codex || {}, d = S.quota.deepseek || {};
-    const meter = (lbl, used, reset) => { const left = used == null ? null : Math.max(0, 100 - used);
-      return `<div class="meter"><div class="meter-top">${icon("bolt")}<span>${lbl}</span><span class="muted">${resetText(reset)}</span><b>${left == null ? "—" : left + "%"}</b></div><div class="bar"><i class="${hpClass(left ?? 100)}" style="width:${left ?? 0}%"></i></div></div>`; };
-    return `<div class="card-h"><h2>资源</h2><a class="more" href="#report">战报 ${icon("chev")}</a></div><div class="card-b">
-      ${c.ok ? meter("GPT 体力 · 5 小时", c.five_hour, c.five_hour_reset) + meter("GPT 体力 · 本周", c.weekly, c.weekly_reset) : `<p class="muted small">GPT 体力读不到：${esc(c.error || "opencodex 没开")}</p>`}
-      <div class="coin"><span class="ci">${icon("coin")}</span><div><b>${d.ok ? money(d.total) : "—"}</b><small>DeepSeek 金币${d.ok ? " · " + esc([...new Set((d.accounts || []).flatMap(x => x.used_by))].join("、")) + " 在用" : ""}</small></div></div>
-      ${S.agents.some(a => a.billing === "claude" && a.installed) ? `<p class="small muted" style="margin:10px 0 0">Claude 额度看不到（订阅用量不对外开放）</p>` : ""}</div>`;
-  }
-  function dispatchActionHTML(r) {
-    const a = r.action;
-    return a ? `<button class="btn sm" data-dispatch-action="${esc(a.kind)}" data-dispatch-agent="${esc(r.agent)}">${esc(a.label)}</button>` : "";
-  }
+
   document.addEventListener("click", async e => {
     const button = e.target.closest("[data-dispatch-action]");
     if (!button) return;
@@ -240,17 +257,6 @@
       if (await api("/api/open", { agent, how: "app" })) toast(`正在打开 ${A(agent).name} 桌面端`, "open");
     }
   }, true);
-  function runningHTML() {
-    const rows = S.running.map(r => { const a = A(r.agent); return `<div class="q">${ringAv({ ...a, state: "working" }, 34)}<div class="q-main">
-        <div class="q-top"><b>${esc(a.name)}</b><span class="t" data-since="${r.start}"></span></div>
-        <div class="q-task" data-notr>${esc(r.task)}</div>${r.queued ? `<span class="pill gold">⏳ ${esc(r.queued)}</span>` : a.acts && a.acts[0] ? `<div class="q-act">${esc(a.acts[0].plain)}</div>` : ""}${r.retry ? `<span class="pill gold">卡住过，第 ${r.retry} 次重试</span>` : ""}</div></div>`; }).join("");
-    const recent = S.recent.slice(0, 3).map(r => { const a = A(r.agent); return `<div class="q">${avatar(a, 34)}<div class="q-main">
-        <div class="q-top"><b>${esc(a.name)}</b><span class="t">${esc((r.t || "").slice(11, 16))}</span></div>
-        <div class="q-task" data-notr>${esc(r.text)}</div>${dispatchActionHTML(r)}${costText(r.cost) ? `<span class="pill ${r.cost.cny != null ? "gold" : "hp"}">${costText(r.cost)}</span>` : ""}</div></div>`; }).join("");
-    return `<div class="card-h"><h2>进行中</h2>${S.running.length ? `<span class="pill hp">${S.running.length}</span>` : ""}<a class="more" href="#quests">全部 ${icon("chev")}</a></div>
-      <div class="card-b">${rows || `<div class="empty"><div class="big">☕</div>暂时没有派出去的任务<br><span class="small">在主位里派活，这里和悬浮窗会实时出现</span></div>`}
-      ${recent ? `<div class="small muted" style="margin:10px 0 2px">刚完成</div>${recent}` : ""}</div>`;
-  }
   function cheer(id) {
     const m = $(`.mate[data-agent="${CSS.escape(id)}"]`); if (!m) return;
     m.classList.add("cheer");
@@ -260,7 +266,7 @@
   // 活人感：办公室里的人隔一阵换个动作（办公动作表 6 格：0 看邻座 1 接活 2 交成果 3 喝茶 4 埋头干 5 卡住想）——
   // 干活的偶尔埋头苦干 / 卡住想一想，歇着的喝茶、看看邻座；沙发上的人轮着换 5 个动作
   setInterval(() => {
-    if (!S || route.page !== "base" || document.hidden) return;
+    if (!S || route.page !== "rota" || document.hidden) return;
     for (const m of $$(".mate")) {
       const a = A(m.dataset.agent), l = m.querySelector(".act-l"), fr = m.querySelector(".fr");
       if (!l || m.dataset.act || Math.random() > .35) continue;
@@ -285,8 +291,14 @@
   document.addEventListener("pointerdown", e => {
     if (e.button !== 0) return;
     const el = e.target.closest("[data-agent][data-drag]");
-    if (el) drag = { el, id: el.dataset.agent, x: e.clientX, y: e.clientY, moved: false };
+    if (el&&!el.closest(".base-auto")) drag = { el, id: el.dataset.agent, x: e.clientX, y: e.clientY, moved: false };
   });
+  document.addEventListener("click",e=>{
+    const seat=e.target.closest(".base-auto .seat");
+    if(!seat||!S)return;
+    const job=S.running.find(r=>r.agent===seat.dataset.agent&&r.desk_group);
+    if(job){e.preventDefault();e.stopPropagation();location.hash="#desk/"+encodeURIComponent(job.id);}
+  },true);
   const dropTarget = e => { const t = document.elementFromPoint(e.clientX, e.clientY); return t && t.closest(".seat, .lounge-room"); };
   document.addEventListener("pointermove", e => {
     if (!drag) return;
@@ -372,69 +384,64 @@
 
 
   // ---------- 队员 ----------
-  function brainPill(a) { return a.brain && a.brain.label ? `<span class="pill brainp ${a.brain.set ? "set" : ""}" title="模型 · 思考强度">${esc(a.brain.label)}</span>` : ""; }
   // 特性小标注：主位 / 分身 / 可分身 / 网页版 / 没招募，再带一两个关键能力
   const CAP_TAG = { computer: "操控电脑", image: "生图", browser: "浏览器", vision: "看图" };
-  function traits(a, n = 2) {
-    const t = [];
-    if (S.lead === a.id) t.push(`<span class="tr lead">👑 主位</span>`);
-    if (a.clone_of) t.push(`<span class="tr clone">分身 · ${esc(A(a.clone_of).name)}</span>`);
-    else if (a.cloneable) t.push(`<span class="tr can">可分身</span>`);
-    if (a.billing === "manual") t.push(`<span class="tr web">网页版</span>`);
-    if (a.api) t.push(`<span class="tr web">API</span>`);
-    if (!a.installed) t.push(`<span class="tr off">未招募</span>`);
-    (a.caps || []).filter(c => CAP_TAG[c]).slice(0, n).forEach(c => t.push(`<span class="tr cap">${CAP_TAG[c]}</span>`));
-    return t.join("");
-  }
-  function cloneAct(a, sm = "sm") {
-    if (a.clone_of) return `<button class="btn ${sm} ghost danger" data-clone-x="${esc(a.id)}">解散</button>`;
-    if (a.cloneable) return `<button class="btn ${sm} ghost" data-clone-new="${esc(a.id)}">${icon("plus")}分身</button>`;
-    return "";
-  }
   // 全身立绘（美术素材里那套 01_DeepSeek…）：卡片用小图，战备页用大图
   const lihui = (a, big) => a.lihui ? `<img class="lh" src="${esc(big ? a.lihui : a.lihui.replace("/lihui/", "/lihui/sm/"))}" alt="" draggable="false" loading="lazy">` : "";
   // 卡片上直接打开桌面版 / 命令行（小图标按钮）
   const openIcons = (a, cls) => a.sealed || !a.open ? "" : `${a.open.app ? `<button class="${cls}" data-open="${esc(a.id)}" data-how="app" title="打开桌面版">${icon("open")}</button>` : ""}${a.open.cli ? `<button class="${cls}" data-open="${esc(a.id)}" data-how="cli" title="打开命令行">${icon("quests")}</button>` : ""}`;
-  function memberCard(a) {
-    const act = !a.installed ? (canRecruit(a) ? `<button class="btn sm primary" data-recruit="${esc(a.id)}">${icon("plus")}招募</button>` : a.get_url ? `<button class="btn sm primary" data-geturl="${esc(a.get_url)}">${icon("plus")}去官网下载</button>` : "")
-      : a.place === "office" ? `<button class="btn sm" data-move="lounge" data-id="${esc(a.id)}">去休息</button>` : `<button class="btn sm primary" data-move="office" data-id="${esc(a.id)}">上阵</button>`;
-    return `<a class="mc ${a.installed ? "" : "absent"} ${a.lihui ? "has-lh" : ""}" style="--c:${esc(a.color)}" href="#hero/${encodeURIComponent(a.id)}">
-      ${a.lihui ? `<div class="mc-lh">${lihui(a)}</div>` : ""}<div class="mc-art">${figureHTML(a, "desk")}</div>
-      <div class="mc-info"><div class="mc-top"><h3>${esc(a.name)}</h3>${a.sealed ? `<span class="pill seal" title="不接派活、不进聊天室、不查额度">🔒 封印</span>` : ""}${statePill(a)}</div><p>${esc(a.vendor || "")}${a.installed ? brainPill(a) : ""}</p>
-        <div class="trs">${traits(a)}</div>
-        <div class="mc-tags">${a.installed ? skillPills(a) || `<span class="small muted">还没装配职能</span>` : `<span class="small muted">${esc(a.desc || "")}</span>`}</div>
-        <div class="mc-foot">${quotaPill(a) || `<span></span>`}<span class="mc-btns">${openIcons(a, "btn sm ghost")}${cloneAct(a)}${act}</span></div></div></a>`;
+  // ---------- 基地：全部 agent，一人一张卡；模型、强度、分身都在卡上直接调 ----------
+  const place = (a, cls = "btn sm ghost") => a.place === "office" ? `<button class="${cls}" data-move="lounge" data-id="${esc(a.id)}" title="现在在岗，点一下去休息">去休息</button>` : `<button class="${cls}" data-move="office" data-id="${esc(a.id)}" title="现在在休息室，点一下上阵">上阵</button>`;
+  // 模型按钮 + 强度档位。档位要问过这家 agent 才知道，没问到之前先显示现在这一档
+  function dials(a) {
+    const b = a.brain;
+    if (!b || !b.switch) return `<p class="fa-none">${a.billing === "manual" ? "模型在它自己的应用里选" : b?.name ? esc(b.name) : "模型由它自己定，这里改不了"}</p>`;
+    const o = (ui.brains || {})[a.id], x = o ? effOf(o) : null, now = b.effort || x?.eff, nm = e => window.I18N && I18N.lang === "en" ? e[0].toUpperCase() + e.slice(1) : (o?.names || {})[e] || e;
+    const effs = x?.effs || [];
+    return `<div class="fa-dial"><button class="fa-m" data-bmenu="${esc(a.id)}" data-bview="models" title="换模型">${b.name || x?.model ? `<span data-notr>${esc(b.name || x?.m?.name || short(x.model))}</span>` : "<span>默认</span>"}${icon("down")}</button>
+      ${effs.length > 1 ? `<div class="seg fa-e" role="group" aria-label="思考强度">${effs.map(e => `<button class="${e === now ? "on" : ""}" aria-pressed="${e === now}" data-eff="${esc(e)}" data-id="${esc(a.id)}">${esc(nm(e))}</button>`).join("")}</div>` : `<span class="fa-none">${!o ? esc(b.effort_name || "") : !x.model && (o.models || []).some(m => m.efforts?.length > 1) ? "选定模型后可以调强度" : "这个模型不分强度"}</span>`}</div>`;
   }
-  // 卡片视图：一张张角色卡，头像 + 名字 + 标注，操作放角上
-  function charCard(a) {
-    const act = !a.installed ? (canRecruit(a) ? `<button class="cc-b primary" data-recruit="${esc(a.id)}" title="招募">${icon("plus")}</button>` : a.get_url ? `<button class="cc-b primary" data-geturl="${esc(a.get_url)}" title="去官网下载">${icon("plus")}</button>` : "")
-      : a.place === "office" ? `<button class="cc-b" data-move="lounge" data-id="${esc(a.id)}" title="去休息">${icon("sofa")}</button>` : `<button class="cc-b primary" data-move="office" data-id="${esc(a.id)}" title="上阵">${icon("star")}</button>`;
-    const cl = a.clone_of ? `<button class="cc-b danger" data-clone-x="${esc(a.id)}" title="解散分身">${icon("close")}</button>`
-      : a.cloneable ? `<button class="cc-b" data-clone-new="${esc(a.id)}" title="开分身">${icon("copy")}</button>` : "";
-    return `<a class="cc ${a.installed ? "" : "absent"} ${a.clone_of ? "is-clone" : ""}" style="--c:${esc(a.color)}" href="#hero/${encodeURIComponent(a.id)}">
-      ${a.lihui ? `<div class="cc-lh">${lihui(a)}<span class="cc-q">${avatar(a, 44)}</span></div>` : ""}<div class="cc-art ${a.lihui ? "mini" : ""}">${a.lihui ? "" : avatar(a, 96)}<i class="cc-dot" style="background:${STATE[a.state].c}" title="${STATE[a.state].t}"></i>${a.clone_of ? `<i class="cc-n">${esc(a.abbr)}</i>` : ""}</div>
-      <b class="cc-name">${esc(a.name)}</b>
-      <span class="cc-brain">${a.installed && a.brain ? esc(a.brain.label) : esc(a.vendor || "")}</span>
-      <div class="trs">${traits(a, 1)}</div>
-      <div class="cc-act">${openIcons(a, "cc-b")}${cl}${act}</div></a>`;
+  function agentCard(a) {
+    const from = a.clone_of && A(a.clone_of), href = `#hero/${encodeURIComponent(a.id)}`;
+    return `<article class="fa ${a.state === "working" ? "busy" : ""} ${ui.newClone === a.id ? "fresh" : ""}" data-fa="${esc(a.id)}" data-key="fa-${esc(a.id)}" style="--c:${esc(a.color)}">
+      <a class="fa-art" href="${href}" title="${esc(a.name)} · 职能、账号和额度" tabindex="-1">${ABFig.big(a)}</a>${a.lihui ? `<div class="fa-lh" aria-hidden="true">${lihui(a)}</div>` : ""}
+      <div class="fa-b"><header><a href="${href}"><b>${esc(a.name)}</b></a>${S.lead === a.id ? `<span class="tr lead">主位</span>` : ""}<small class="${a.state === "working" ? "run" : ""}">${esc(agentStatus(a))}</small>${from ? `<button class="ib" data-clone-x="${esc(a.id)}" title="解散这个分身" aria-label="解散 ${esc(a.name)}">${icon("close")}</button>` : ""}</header>
+        <p class="fa-sub">${[from ? `${esc(from.name)} 的分身` : esc(a.vendor || ""), a.sealed ? "封印中，不接活" : "", a.quota_text ? esc(a.quota_text) : ""].filter(Boolean).join(" · ")}</p>
+        ${dials(a)}
+        <footer class="fa-act">${a.billing === "manual" ? "" : place(a, "fa-add")}${a.cloneable ? `<button class="fa-add" data-clone-new="${esc(a.id)}">${icon("plus")}加一个分身</button>` : ""}${openIcons(a, "ib")}</footer>
+      </div></article>`;
   }
   function pTeam() {
-    ui.teamView ??= (() => { try { return localStorage.getItem("teamView") || "list"; } catch { return "list"; } })();
-    shell(`<div class="head"><div><h1>队员</h1><p>点角色进战备。可分身的能开分身，各配模型并行干活。</p></div><div class="act" id="team-act"></div></div><div id="team"></div>`);
-    part("teamact", $("#team-act"), `<button class="btn sm" data-apiwiz>🔌 接入 API</button><button class="btn sm" data-recruit-list>${icon("plus")}招募</button><div class="seg">${[["list", "列表"], ["cards", "卡片"]].map(([k, t]) => `<button class="${ui.teamView === k ? "on" : ""}" data-tview="${k}">${t}</button>`).join("")}</div>`);
-    const off = office(), lo = lounge(), r = recruits(), card = ui.teamView === "cards" ? charCard : memberCard, g = ui.teamView === "cards" ? "cgrid" : "grid";
-    // agent 队员（有自己的外壳：能读写文件、跑命令、操控电脑）和 API 队员（只接了模型的 key，用内置的轻量 agent，适合写写改改）分开放
-    const ag = x => x.filter(a => !a.api), ap = [...off, ...lo].filter(a => a.api);
-    part("team", $("#team"), `
-      <div class="section-t"><h2>Agent 队员 · 阵容</h2><span>${ag(off).length}/${MAX_SEATS} 个工位 · 有自己的外壳，能读写文件、跑命令、操控电脑</span></div><div class="${g}">${ag(off).map(card).join("") || `<div class="empty">还没人上阵</div>`}</div>
-      <div class="section-t"><h2>Agent 队员 · 休息室</h2><span>${ag(lo).length} 位</span></div><div class="${g}">${ag(lo).map(card).join("") || `<div class="empty">休息室没人</div>`}</div>
-      <div class="section-t"><h2>API 队员</h2><span>${ap.length} 位 · 只接了模型 key，用 agentbus 内置的轻量 agent，适合写文案、改稿、翻译</span><button class="btn sm" data-apiwiz style="margin-left:auto">🔌 接入 API</button></div><div class="${g}">${ap.map(card).join("") || `<div class="empty">还没有 API 队员</div>`}</div>
-      ${r.length ? `<div class="section-t"><h2>可招募</h2><span>装好对应的命令行工具，就会自动来休息室报到</span></div><div class="${g}">${r.map(card).join("")}</div>` : ""}`);
+    shell(`<div class="head"><div><h1>基地</h1></div>${teamNav()}<div class="act"><button class="btn sm" data-apiwiz>${icon("plug")}接入 API</button></div></div><div id="team"></div>`);
+    const r = recruits(), own = S.agents.filter(a => !a.clone_of && !r.includes(a)).flatMap(a => [a, ...S.agents.filter(k => k.clone_of === a.id)]);
+    const seats = office().length, one = own.filter(a => !a.clone_of).length;
+    const first = !$("#team")._html;
+    AB.paint($("#team"), `<div class="section-t"><h2>${one} 个 agent${own.length > one ? `，${own.length - one} 个分身` : ""}</h2><span>${seats} / ${MAX_SEATS} 个工位有人</span></div><div class="fas">${own.map(agentCard).join("")}</div>`
+      + (r.length ? `<div class="section-t"><h2>可招募</h2><span>装好就会自己来报到</span></div><div class="fa-new">${r.map(a => `<button ${canRecruit(a) ? `data-recruit="${esc(a.id)}"` : a.get_url ? `data-geturl="${esc(a.get_url)}"` : "disabled"}>${avatar(a, 30)}<b>${esc(a.name)}</b>${icon("plus")}</button>`).join("")}</div>` : ""));
+    if (first) ABMotion.enter($$(".fa, .fa-new"));
+    showClone(); loadDials();
   }
-  document.addEventListener("click", e => {
-    const v = e.target.closest("[data-tview]"); if (!v) return;
-    ui.teamView = v.dataset.tview; try { localStorage.setItem("teamView", ui.teamView); } catch {}
-    painted.team = painted.teamact = null; pTeam();
+  // 新分身一出现就滚到它那儿、亮一下
+  function showClone() {
+    const c = ui.newClone && $$("[data-fa]").find(x => x.dataset.fa === ui.newClone); if (!c) return;
+    c.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    clearTimeout(ui.cloneT); ui.cloneT = setTimeout(() => { ui.newClone = null; }, 1700);
+  }
+  $("#main").addEventListener("scroll", () => { const p = $("#pop"); if (p && p.classList.contains("bp") && route.page === "base") closePop(); }, { passive: true });
+  // 逐个问清每家有哪些强度档位，问到一个补一个
+  let dialing = false;
+  async function loadDials() {
+    const need = () => S.agents.find(a => a.brain?.switch && !(ui.brains || {})[a.id]);
+    if (dialing || !need()) return;
+    dialing = true;
+    for (let a; (a = need());) { await brainOf(a.id); if (route.page !== "base") break; pTeam(); }
+    dialing = false;
+  }
+  document.addEventListener("click", async e => {
+    const b = e.target.closest("[data-eff]"); if (!b) return;
+    const a = A(b.dataset.id); if (b.classList.contains("on")) return;
+    for (const x of b.parentElement.children) x.classList.toggle("on", x === b); // 先亮起来，存失败再退回去
+    if (!await setBrain(a, { effort: b.dataset.eff })) { const t = $("#team"); if (t) t._html = ""; if (route.page === "base") pTeam(); }
   });
   document.addEventListener("click", async e => {
     const mv = e.target.closest("[data-move]"); if (!mv) return;
@@ -474,15 +481,15 @@
       const day = new Date().toISOString().slice(0, 10);
       const today = (list || []).filter(q => q.agent === a.id && q.done && q.done.slice(0, 10) === day);
       const b = ((bill && bill.per_agent) || []).find(x => x.agent === a.id) || {};
-      const used = a.billing === "deepseek" ? money(b.cny || 0) : a.billing === "codex" ? (b.weekly ? "-" + b.weekly.toFixed(0) + "%" : b.runs ? "<1%" : "—") : "—";
-      pop.innerHTML = `<div class="qc-h">${ringAv(a, 48)}<div><b>${a.id === S.lead ? "👑 " : ""}${esc(a.name)}</b><span>${esc(a.vendor || "")} · ${a.place === "office" ? "上阵中" : "休息室"}</span><span class="row-pills">${quotaPill(a)}</span></div>
+      const used = a.billing === "deepseek" ? money(b.cny || 0) : a.billing === "codex" ? (b.runs ? AB.pct(b.weekly) : "—") : "—";
+      pop.innerHTML = `<div class="qc-h">${ringAv(a, 48)}<div><b>${esc(a.name)}</b><span>${esc(a.vendor || "")} · ${a.place === "office" ? "上阵中" : "休息室"}</span><span class="row-pills">${quotaPill(a)}</span></div>
           <button class="ib" data-qc-x aria-label="关闭">${icon("close")}</button></div>
-        <div class="qc-now">${run ? `<span class="t" data-since="${run.start}"></span><b>${esc(run.task)}</b>` : `<b>${STATE[a.state].t}</b>`}${a.acts[0] ? `<span>${run ? "" : "上一步："}${esc(a.acts[0].plain)}</span>` : ""}</div>
+        <div class="qc-now">${run ? `<span class="t" data-since="${run.start}"></span><b>${esc(run.task)}</b>` : `<b>${esc(agentStatus(a))}</b>`}${a.acts[0] ? `<span>${run ? "" : "上一步："}${esc(a.acts[0].plain)}</span>` : ""}</div>
         <div class="qc-stats"><div><span>今天</span><b>${list ? today.length + " 个" : "…"}</b></div><div><span>用时</span><b>${list ? mins(today.reduce((s, q) => s + (q.seconds || 0), 0)) : "…"}</b></div><div><span>${S.batch ? "本批消耗" : "项目消耗"}</span><b>${bill ? used : "…"}</b></div></div>
         ${skillPills(a) ? `<div class="qc-skills">${skillPills(a)}</div>` : ""}
         ${a.installed && a.billing !== "manual" && a.brain ? `<div class="qc-brain">${brainBtn(a)}</div>` : ""}
         <div class="qc-act">${openBtns(a, "sm")}${a.installed ? (a.place === "office" ? `<button class="btn sm" data-move="lounge" data-id="${esc(a.id)}">${icon("sofa")}去休息</button>` : `<button class="btn sm primary" data-move="office" data-id="${esc(a.id)}">${icon("star")}上阵</button>`) : canRecruit(a) ? `<button class="btn sm primary" data-recruit="${esc(a.id)}">${icon("plus")}招募</button>` : a.get_url ? `<button class="btn sm primary" data-geturl="${esc(a.get_url)}">${icon("plus")}去官网下载</button>` : ""}
-          ${a.installed && !a.sealed && S.lead !== a.id ? `<button class="btn sm" data-lead="${esc(a.id)}">👑 设为主位</button>` : ""}${a.installed && !a.sealed && a.billing !== "manual" ? `<button class="btn sm ghost" data-msg="${esc(a.id)}">💬</button>` : ""}<a class="btn sm ghost" href="#hero/${encodeURIComponent(a.id)}">完整战备 ${icon("chev")}</a></div>`;
+          ${a.installed && !a.sealed && S.lead !== a.id ? `<button class="btn sm" data-lead="${esc(a.id)}">${icon("star")}设为主位</button>` : ""}<a class="btn sm ghost" href="#hero/${encodeURIComponent(a.id)}">完整战备 ${icon("chev")}</a></div>`;
       tick(); place();
     };
     draw(null, null);
@@ -491,28 +498,6 @@
     if ($("#pop") === pop) draw(list, bill);
   }
 
-  // ---------- 留言：给队员留句话，它下次接活时会看到 ----------
-  async function msgBox(id) {
-    closePop();
-    const a = A(id);
-    const draw = async () => {
-      const r = await api("/api/messages?agent=" + encodeURIComponent(id)), ms = (r && r.messages) || [];
-      const who = x => x === "user" ? "我" : x === id ? a.name : (A(x).name || x);
-      const list = $("#mg-list"); if (!list) return;
-      list.innerHTML = ms.map(m => `<div class="mg ${m.frm === "user" ? "me" : ""}"><span>${esc(who(m.frm))} → ${esc(who(m.to))} · ${esc((m.t || "").slice(5, 16))}${m.to === id ? (m.read ? " · 已看到" : " · 未读") : ""}</span><p>${esc(m.text)}</p></div>`).join("")
-        || `<p class="small muted mg-empty">还没有留言。写一句，${esc(a.name)} 下次接活时会在任务开头看到。</p>`;
-      list.scrollTop = list.scrollHeight;
-    };
-    $("#layer").innerHTML = `<div class="sheet-bg" id="sheet-bg"><div class="modal mgbox"><div class="mg-h">${avatar(a, 36)}<div><h2>给 ${esc(a.name)} 留言</h2><p class="muted small">不会马上叫醒它；下次派活时会附在任务前面</p></div></div>
-      <div class="mg-list" id="mg-list"><p class="small muted">…</p></div>
-      <div class="mg-in"><textarea class="inp" id="mg-t" rows="2" placeholder="比如：封面字号再大一点；下次录屏先关掉通知"></textarea><button class="btn primary" id="mg-go">发送</button></div></div></div>`;
-    $("#sheet-bg").onclick = e => { if (e.target.id === "sheet-bg") $("#layer").innerHTML = ""; };
-    const send = async () => { const t = $("#mg-t").value.trim(); if (!t) return; if (await api("/api/post", { agent: id, text: t })) { $("#mg-t").value = ""; toast("留好了", "check"); draw(); } };
-    $("#mg-go").onclick = send;
-    $("#mg-t").onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) send(); };
-    $("#mg-t").focus(); draw();
-  }
-  document.addEventListener("click", e => { const m = e.target.closest("[data-msg]"); if (!m) return; e.preventDefault(); e.stopPropagation(); msgBox(m.dataset.msg); }, true);
 
   // ---------- 主位：一键打开、设为主位 ----------
   document.addEventListener("click", async e => {
@@ -535,7 +520,7 @@
     if (r) return recruit(r.dataset.recruit);
     const list = recruits().filter(canRecruit);
     $("#layer").innerHTML = `<div class="sheet-bg" id="sheet-bg"><div class="modal"><h2>招募新队员</h2>
-      <button class="rc-api" data-apiwiz><span class="rc-api-ic">🔌</span><span><b>接入 API</b><small>官方 API 或中转都行：填 key → 选模型 → 直接上岗，不用安装</small></span>${icon("chev")}</button>
+      <button class="rc-api" data-apiwiz><span class="rc-api-ic">${icon("plug")}</span><span><b>接入 API</b><small>官方 API 或中转都行：填 key → 选模型 → 直接上岗，不用安装</small></span>${icon("chev")}</button>
       <p class="muted small" style="margin-top:14px">或者装桌面版 / 命令行版，装好就会来休息室报到：</p>
       <div class="rc-list">${list.map(a => `<button class="pa" data-recruit="${esc(a.id)}">${avatar(a, 40)}<span class="nm">${esc(a.name)}<small>${esc(a.vendor || "")}${a.deploy && a.deploy.app && a.deploy.app.have ? " · 已装桌面版，还差命令行版" : ""}</small></span>${icon("chev")}</button>`).join("") || `<p class="muted">没有可以招募的了</p>`}</div>
       <div class="modal-act"><button class="btn ghost" id="rc-x">关闭</button></div></div></div>`;
@@ -590,7 +575,7 @@
       if (st.fp) return (await api("/api/wallet/link", { fp: st.fp, base: st.test.base, models: st.test.models })) || {};
       return (await api("/api/wallet/add", { provider: st.provider, base: st.test.base, name: st.name, key: st.key, models: st.test.models })) || {};
     };
-    $("#layer").innerHTML = `<div class="sheet-bg" id="sheet-bg"><div class="modal wz" id="wz-m"><div class="wz-h"><h2>🔌 接入 API</h2><button class="ib" data-wx>${icon("close")}</button></div><div class="wz-steps"></div><div class="wz-body"></div></div></div>`;
+    $("#layer").innerHTML = `<div class="sheet-bg" id="sheet-bg"><div class="modal wz" id="wz-m"><div class="wz-h"><h2>${icon("plug")}接入 API</h2><button class="ib" data-wx>${icon("close")}</button></div><div class="wz-steps"></div><div class="wz-body"></div></div></div>`;
     $("#sheet-bg").onclick = e => { if (e.target.id === "sheet-bg") close(); };
     $("#wz-m").addEventListener("click", async e => {
       const g = sel => e.target.closest(sel);
@@ -754,11 +739,11 @@
     painted.hero = null; if (route.page === "hero") pHero();
   });
   function sealPanel() {
-    return `<div class="seal-box"><b>🔒 已永久封印</b><span>AgentBus 已关闭 Claude 的桌面端、命令行、登录和派活入口。</span></div>`;
+    return `<div class="seal-box"><b>${icon("lock")}已永久封印</b><span>AgentBus 已关闭 Claude 的桌面端、命令行、登录和派活入口。</span></div>`;
   }
   async function pHero() {
     const a = A(route.id);
-    shell(`<a class="back" href="#team">${icon("chev", "flip")}全部队员</a><div class="hero" id="hero"></div>`);
+    shell(`<a class="back" href="#base">${icon("chev", "flip")}基地</a><div class="hero" id="hero"></div>`);
     const list = (await quests()).filter(q => q.agent === a.id);
     const done = list.filter(q => q.done);
     const avg = done.length ? done.reduce((s, q) => s + (q.seconds || 0), 0) / done.length : null;
@@ -774,8 +759,8 @@
       <div class="hero-art" style="--c:${esc(a.color)}"><div class="hero-fig ${a.lihui ? "with-lh" : ""}">${a.lihui ? lihui(a, true) : ""}${figureHTML({ ...a, state: a.state === "off" ? "break" : a.state }, "desk")}</div>
         <div class="hero-plate"><h1>${esc(a.name)}</h1><p>${esc(a.vendor || "")} · ${esc(a.desc || "")}</p>
           ${a.sealed ? sealPanel() : ""}${loginPanel(a)}${balancePanel(a)}${meterPickPanel(a)}
-          <div class="row-pills">${statePill(a)}<span class="pill">${a.place === "office" ? "上阵中" : "休息室"}</span>${a.clone_of ? `<span class="pill accent">👥 分身</span>` : ""}${quotaPill(a)}</div>
-          <div class="hero-act">${act}${a.installed && !a.sealed ? (S.lead === a.id ? `<span class="pill accent">👑 主位</span>` : `<button class="btn" data-lead="${esc(a.id)}">👑 设为主位</button>`) : ""}<a class="btn ghost" href="#quests" data-qa-go="${esc(a.id)}">${icon("quests")}任务记录</a>${a.installed && !a.sealed && a.billing !== "manual" ? `<button class="btn ghost" data-msg="${esc(a.id)}">💬 留言</button>` : ""}</div>
+          <div class="row-pills">${statePill(a)}<span class="pill">${a.place === "office" ? "上阵中" : "休息室"}</span>${a.clone_of ? `<span class="pill accent">分身</span>` : ""}${quotaPill(a)}</div>
+          <div class="hero-act">${act}${a.installed && !a.sealed ? (S.lead === a.id ? `<span class="pill accent">主位</span>` : `<button class="btn" data-lead="${esc(a.id)}">${icon("star")}设为主位</button>`) : ""}<a class="btn ghost" href="#quests" data-qa-go="${esc(a.id)}">${icon("quests")}任务记录</a></div>
           ${deployPanel(a) || (a.installed && (a.open.app || a.open.cli) ? `<div class="hero-act">${openBtns(a, "sm")}</div>` : "")}
           ${a.installed && a.billing !== "manual" ? `<div class="hero-act">${brainBtn(a)}${cloneBar(a)}${a.api ? `<button class="clone-chip x" data-api-x="${esc(a.id)}">解雇</button>` : ""}</div>` : ""}</div></div>
       <div class="hero-side">
@@ -787,7 +772,7 @@
         ${others.length ? `<div class="slots-h"><h2>${icon("plus")}装配新职能</h2><span>选一个大类，再点词条</span></div>
         <div class="cat-grid">${others.map(c => `<button class="cat-tile" data-cat="${esc(c.id)}"><span class="cat-ic">${CAT_IC[c.id] || "✨"}</span><b>${esc(c.name)}</b><small>${c.tags.length} 个词条</small></button>`).join("")}</div>` : ""}
         <div class="slots-h"><h2>${icon("clock")}最近在做</h2></div>
-        <ul class="tl">${(a.acts || []).slice(0, 6).map(x => `<li><time>${esc(x.t.slice(0, 5))}</time><span>${esc(x.plain)}</span></li>`).join("") || `<li><time></time><span class="muted">${a.billing === "manual" ? "网页版，看不到过程" : "暂时没有动态"}</span></li>`}</ul>
+        <ul class="tl">${(a.acts || []).slice(0, 6).map(x => `<li><time>${esc((x.t || "").slice(0, 5))}</time><span>${esc(String(x.plain || "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\*\*|`/g, ""))}</span></li>`).join("") || `<li><time></time><span class="muted">${a.billing === "manual" ? "网页版，看不到过程" : "暂时没有动态"}</span></li>`}</ul>
       </div>`);
   }
   // ---------- 大脑（模型 + 思考强度）和分身 ----------
@@ -833,7 +818,7 @@
       if (v === "models") {
         const ms = (o.models || []).filter(x => !q || (x.id + " " + (x.name || "")).toLowerCase().includes(q));
         const groups = {}; ms.forEach(x => (groups[x.group || (x.id.includes("/") ? x.id.split("/")[0] : "")] ||= []).push(x));
-        pop.innerHTML = `<div class="bp-nav"><button data-bpback>${icon("chev", "flip")}</button><b>模型</b><button data-bfresh title="重新识别本机模型" ${o.detecting ? "disabled" : ""}>${o.detecting ? "识别中…" : "刷新"}</button></div>
+        pop.innerHTML = `<div class="bp-nav">${view === "models" ? "" : `<button data-bpback>${icon("chev", "flip")}</button>`}<b>${view === "models" ? `${esc(a.name)} 的模型` : "模型"}</b><button data-bfresh title="重新识别本机模型" ${o.detecting ? "disabled" : ""}>${o.detecting ? "识别中…" : "刷新"}</button></div>
           ${(o.models || []).length > 8 ? `<label class="search bp-q">${icon("search")}<input placeholder="搜模型" value="${esc(q)}"></label>` : ""}
           <div class="dd-list">${q ? "" : `<button class="dd-it ${ch.model ? "" : "on"}" data-bm=""><b>默认</b><small>${esc(cur.model ? short(cur.model) : "跟随它自己")}</small></button>`}
           ${Object.entries(groups).map(([g, xs]) => (g ? `<div class="dd-g">${esc(g)}</div>` : "") + xs.map(x => `<button class="dd-it ${ch.model === x.id ? "on" : ""}" data-bm="${esc(x.id)}"><b>${esc(x.group ? x.name : g ? String(x.name || x.id).replace(g + "/", "") : x.name || x.id)}</b></button>`).join("")).join("") || (o.free ? "" : `<p class="small muted" style="padding:8px">没找到</p>`)}</div>
@@ -845,6 +830,7 @@
             ${ch.effort ? `<button class="bp-reset" data-be="">默认</button>` : ""}</div>
           ${effs.length > 1 ? `<div class="slide" data-cap="${esc(a.id)}" data-effs="${esc(effs.join(","))}" style="--n:${effs.length};--i:${i}"><div class="sl-fill"></div>${effs.map((e, k) => `<i style="--k:${k}"></i>`).join("")}<div class="sl-thumb"></div></div>` : `<p class="small muted bp-none">这个模型没有思考档位</p>`}`;
       }
+      if (!anchor.isConnected) anchor = $$("[data-bmenu]").find(x => x.dataset.bmenu === a.id) || anchor; // 页面刚重画过，按钮换了一个
       const r = anchor.getBoundingClientRect();
       pop.style.left = Math.max(12, Math.min(r.left, innerWidth - pop.offsetWidth - 12)) + "px";
       pop.style.top = (r.bottom + 6 + pop.offsetHeight > innerHeight - 12 ? Math.max(12, r.top - 6 - pop.offsetHeight) : r.bottom + 6) + "px";
@@ -881,7 +867,7 @@
       if (e.target.closest("[data-bpmodels]")) return draw("models");
       if (e.target.closest("[data-bpback]")) return draw("main");
       const it = e.target.closest("[data-bm]"), be = e.target.closest("[data-be]"), fr = e.target.closest("[data-bfresh]");
-      if (it && await setBrain(a, { model: it.dataset.bm })) draw("main");
+      if (it && await setBrain(a, { model: it.dataset.bm })) view === "models" ? closePop() : draw("main");
       if (be && await setBrain(a, { effort: "" })) draw("main");
       if (fr) {
         o.detecting = fr.disabled = true;
@@ -903,7 +889,8 @@
     o.chosen = b;
     const e = effOf(o);
     a.brain = { ...(a.brain || {}), set: !!(b.model || b.effort), name: (e.m && e.m.name) || short(e.model) || "默认", effort_name: (o.names || {})[e.eff] || e.eff || "" };
-    painted.hero = null; if (route.page === "hero") pHero();
+    a.brain.model = e.model; a.brain.effort = e.eff || null;
+    painted.hero = null; if (route.page === "hero") pHero(); else if (route.page === "base") pTeam();
     return true;
   }
   // 拖动条：按住拖，松手吸附到最近一档
@@ -933,18 +920,18 @@
     if (ax) {
       e.preventDefault(); e.stopPropagation();
       const a = A(ax.dataset.apiX);
-      if (await askBox(`解雇 ${a.name}？`, "它和它的分身会离开队伍；供应商账户不动", "解雇", true) && await api("/api/api-agent/remove", { agent: a.id })) { toast(`${a.name} 离开了`, "team"); location.hash = "#team"; }
+      if (await askBox(`解雇 ${a.name}？`, "它和它的分身会离开队伍；供应商账户不动", "解雇", true) && await api("/api/api-agent/remove", { agent: a.id })) { toast(`${a.name} 离开了`, "team"); location.hash = "#base"; }
       return;
     }
     e.preventDefault(); e.stopPropagation();
     if (bm) {
       const a = A(bm.dataset.bmenu), k = "brain:" + a.id;
       if (ui.qcClosed && ui.qcClosed.id === k && Date.now() - ui.qcClosed.t < 500) return (ui.qcClosed = null);
-      return brainMenu(bm, a);
+      return brainMenu(bm, a, bm.dataset.bview);
     }
     if (cn) {
       const a = A(cn.dataset.cloneNew), r = await api("/api/clone", { base: a.id });
-      if (r && r.id) { toast(`${a.name} 分身成功！`, "star"); if (route.page === "hero") setTimeout(() => (location.hash = "#hero/" + encodeURIComponent(r.id)), 300); }
+      if (r && r.id) { toast(`${a.name} 分身成功！`, "star"); if (route.page === "hero") setTimeout(() => (location.hash = "#hero/" + encodeURIComponent(r.id)), 300); else if (route.page === "base") { ui.newClone = r.id; painted.team = null; pTeam(); } }
     } else if (cx) {
       const a = A(cx.dataset.cloneX);
       if (!(await askBox(`解散 ${a.name}？`, "它的工位、职能和大脑设置会一起清掉", "解散", true))) return;
@@ -1000,30 +987,6 @@
   });
 
   // ---------- 任务 ----------
-  async function pQuests() {
-    shell(`<div class="head"><div><h1>任务</h1><p>每次派活都是一个任务：谁派的、谁接的、用了多久、花了多少。点开看完整交代和回复。</p></div>
-      <div class="act"><label class="search">${icon("search")}<input id="q-q" placeholder="搜任务内容" value="${esc(ui.q)}"></label></div></div>
-      <div class="filters" id="q-f" style="margin-bottom:14px"></div><div id="q-run"></div><div class="card ql" id="q-list"></div>`);
-    $("#q-q").oninput = e => { ui.q = e.target.value.trim(); painted.qlist = null; pQuests(); };
-    const list = await quests();
-    const agents = [...new Set(list.map(q => q.agent))];
-    part("qf", $("#q-f"), `<button class="fchip all ${ui.qAgent ? "" : "on"}" data-qa="">全部</button>` + agents.map(id => `<button class="fchip ${ui.qAgent === id ? "on" : ""}" data-qa="${esc(id)}">${avatar(A(id), 22)}${esc(A(id).name)}</button>`).join(""));
-    part("qrun", $("#q-run"), S.running.length ? `<div class="card" style="margin-bottom:14px"><div class="card-h"><h2>进行中</h2></div><div class="card-b">${S.running.map(r => { const a = A(r.agent); return `<div class="q">${ringAv({ ...a, state: "working" }, 36)}<div class="q-main"><div class="q-top"><b>${esc(a.name)}</b><span class="t" data-since="${r.start}"></span></div><div class="q-task" data-notr>${esc(r.task)}</div>${a.acts[0] ? `<div class="q-act">${esc(a.acts[0].plain)}</div>` : ""}</div></div>`; }).join("")}</div></div>` : "");
-    const shown = list.filter(q => (!ui.qAgent || q.agent === ui.qAgent) && (!ui.q || ((q.task || "") + (q.reply || "")).includes(ui.q)));
-    part("qlist", $("#q-list"), shown.length ? shown.map(q => {
-      const a = A(q.agent), open = ui.openRun === q.run;
-      return `<div class="qr" data-run="${esc(q.run)}">${avatar(a, 40)}<div style="min-width:0"><div class="tt" data-notr>${esc((q.task || "").split("\n")[0])}</div>
-        <div class="meta"><span>${esc(A(q.frm).name)} → ${esc(a.name)}</span>${q.backend === "cli" ? `<span class="pill">CLI</span>` : q.backend === "api" ? `<span class="pill">API</span>` : ""}${q.tag ? `<span class="pill">${esc(q.tag)}</span>` : ""}${q.batch ? `<span class="pill">${esc(q.batch)}</span>` : ""}</div></div>
-        <div class="right"><span>${esc((q.t || "").slice(5, 16))}</span>${q.done ? `<span>${mins(q.seconds)}${costText(q.cost) ? " · " + costText(q.cost) : ""}</span>` : `<span class="pill hp">进行中</span>`}</div></div>
-        ${open ? `<div class="qd"><div class="blk"><b>交代</b>${U(q.task)}</div>${q.reply ? `<div class="blk"><b>回复</b>${U(q.reply)}${dispatchActionHTML(q)}</div>` : ""}</div>` : ""}`;
-    }).join("") : `<div class="empty"><div class="big">📜</div>${S.project_key ? "这个项目还没有任务记录" : "通用工作区还没有任务记录"}</div>`);
-  }
-  document.addEventListener("click", e => {
-    if (route.page !== "quests") return;
-    const f = e.target.closest("[data-qa]"); if (f) { ui.qAgent = f.dataset.qa; painted.qf = painted.qlist = null; pQuests(); return; }
-    const r = e.target.closest(".qr"); if (r) { ui.openRun = ui.openRun === r.dataset.run ? null : r.dataset.run; painted.qlist = null; pQuests(); }
-  });
-
   // ---------- 办公室 ----------
   // 每个在用 agentbus 的 agent 一间办公室（Claude 办公室、GPT 办公室…）。里面一个对话窗口一组（组名 = 那个窗口的名字，带最后使用时间）；
   // 每间有自己的主题（全景背景 + 长条共用桌）和战备预设组（这位主位派活时从哪些队员里挑、各自主力干什么）。
@@ -1051,14 +1014,14 @@
   function pOffice() {
     const list = S.offices || [];
     if (route.id) return pOfficeOne(list.find(o => o.id === route.id));
-    shell(`<div class="head"><div><h1>办公室</h1><p>每个在用 agentbus 的 agent 一间办公室。同一个 agent 开了几个对话窗口，里面就分几组；每间有自己的战备预设组，点进去调。</p></div></div><div id="offs"></div>`);
+    shell(`<div class="head"><div><h1>基地</h1></div>${teamNav()}</div><p class="page-note">每个在用 agentbus 的 agent 一间办公室。同一个 agent 开了几个对话窗口，里面就分几组；每间有自己的战备预设组，点进去调。</p><div id="offs"></div>`);
     part("offs", $("#offs"), list.length ? `<div class="offgrid">${list.map(o => {
       const act = o.groups.filter(g => g.active), show = act[0] || o.groups[0];
       return `<a class="card offc ${o.active ? "on" : ""}" href="#office/${encodeURIComponent(o.id)}">
         <div class="off-scene" ${sceneBg(o)}>${show ? deskRow(o, show, 66) : ""}<span class="off-th">${esc(o.theme || "")}</span></div>
         <div class="offc-h">${avatar(A(o.agent), 36)}<div><b>${esc(o.name)}</b><span>${act.length ? `${act.length} 个窗口在干活` : "现在没人"} · 近 7 天 ${o.groups.length} 个窗口</span></div>${icon("chev")}</div>
         <div class="offc-f">今天派活 ${o.today} 单 · 战备 ${o.lineup.office.length} 人${o.lineup.custom ? "（已调整）" : ""}</div></a>`;
-    }).join("")}</div>` : `<div class="card"><div class="empty"><div class="big">🏢</div>现在没有 agent 在用 agentbus<br><span class="small">在 Claude、GPT 这些 agent 里接入 agentbus 后，每个都会有自己的办公室</span></div></div>`);
+    }).join("")}</div>` : `<div class="card"><div class="empty"><div class="big">${icon("office")}</div>现在没有 agent 在用 agentbus<br><span class="small">在桌面端接入 agentbus，就能在这里查看各个工作窗口</span></div></div>`);
     // 新手入口：把 agentbus 接进各个 agent（注册 MCP），装一次，以后每个新对话都会在悬浮窗问要不要接入
     const can = S.agents.filter(a => a.installed && !a.sealed && !a.api && !a.clone_of && a.billing !== "manual" && ["codex", "opencode", "zcode", "gemini", "codebuddy", "qwen", "kimi", "cursor"].includes(a.id));
     const mode = (S.settings || {}).auto_join || "ask";
@@ -1081,31 +1044,31 @@
       <div class="card-b"><p class="small muted" style="margin:0 0 10px">${esc(A(o.agent).name)} 派活、按岗位自动挑人时只从这里挑。最多 6 位。</p>${rows || `<div class="empty">还没有队员</div>`}
         ${L.office.length < 6 && pool.length ? `<label class="lu-add">${icon("plus")}<select data-lu-add><option value="">添加队员…</option>${pool.map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join("")}</select></label>` : ""}</div>`;
   }
-  // 经验包：装到这间办公室（这位主位派活都带上），或者装到某个窗口的项目文件夹（在那个文件夹里派活都带上）
+  // 技能：装到这间办公室（这位主位派活都带上），或者装到某个窗口的项目文件夹（在那个文件夹里派活都带上）
   const packName = id => { const p = (S.packs || []).find(x => x.id === id); return p ? `${p.name}${p.version ? " v" + p.version : ""}` : id.split("/").pop(); };
   const mountsOf = q => (S.pack_mounts || []).filter(m => Object.entries(q).every(([k, v]) => m[k] === v)).map(m => m.pack);
   const packIcon = id => { const p = (S.packs || []).find(x => x.id === id); return p && p.kind === "skill" ? "🧩" : "📦"; };
   function packsHTML(o) {
     const on = mountsOf({ office: o.id }), dirs = [...new Set(o.groups.map(g => g.cwd).filter(Boolean))];
     const rows = on.map(id => `<div class="pk"><span>${packIcon(id)}</span><b>${esc(packName(id))}</b><em>整间办公室</em><button class="ib" data-pk-off="${esc(id)}" data-pk-office="${esc(o.id)}" title="卸下">${icon("close")}</button></div>`).join("")
-      + dirs.map(d => mountsOf({ dir: d }).map(id => `<div class="pk"><span>${packIcon(id)}</span><b>${esc(packName(id))}</b><em title="${esc(d)}">📁 ${esc(d.split("/").pop())}</em><button class="ib" data-pk-off="${esc(id)}" data-pk-dir="${esc(d)}" title="卸下">${icon("close")}</button></div>`).join("")).join("");
-    return `<div class="card-h"><h2>经验包 / Skill</h2><a class="more" href="#playbook">经验库 ${icon("chev")}</a></div><div class="card-b">
-      <button class="btn primary pk-big" data-pk-open="${esc(o.id)}">📦 装经验包 / Skill</button>
+      + dirs.map(d => mountsOf({ dir: d }).map(id => `<div class="pk"><span>${packIcon(id)}</span><b>${esc(packName(id))}</b><em title="${esc(d)}">${esc(d.split("/").pop())}</em><button class="ib" data-pk-off="${esc(id)}" data-pk-dir="${esc(d)}" title="卸下">${icon("close")}</button></div>`).join("")).join("");
+    return `<div class="card-h"><h2>技能</h2></div><div class="card-b">
+      <button class="btn primary pk-big" data-pk-open="${esc(o.id)}">${icon("plus")}装技能</button>
       <p class="small muted" style="margin:10px 0 4px">装到整间办公室：${esc(A(o.agent).name)} 派活都会带上；也可以只装到某个窗口的项目文件夹。</p>
       ${rows || `<div class="empty small">还没装</div>`}</div>`;
   }
-  // 装经验包 / Skill 的弹窗：先选装到哪，再从经验库里挑（能搜）
+  // 装技能 的弹窗：先选装到哪，再从经验库里挑（能搜）
   function packPicker(o) {
     const dirs = [...new Set(o.groups.map(g => g.cwd).filter(Boolean))];
     const st = { target: JSON.stringify({ office: o.id }), q: "" };
-    $("#layer").innerHTML = `<div class="sheet-bg" id="sheet-bg"><div class="modal pkm"><div class="pkm-h"><h2>给 ${esc(o.name)} 装经验包 / Skill</h2><button class="ib" data-pkm-x>${icon("close")}</button></div>
+    $("#layer").innerHTML = `<div class="sheet-bg" id="sheet-bg"><div class="modal pkm"><div class="pkm-h"><h2>给 ${esc(o.name)} 装技能</h2><button class="ib" data-pkm-x>${icon("close")}</button></div>
       <div class="pkm-bar"><label class="lu-sel">装到<select data-pkm-target><option value='${esc(JSON.stringify({ office: o.id }))}'>整间办公室（${esc(A(o.agent).name)} 派活都带上）</option>
         ${dirs.map(d => `<option value='${esc(JSON.stringify({ dir: d }))}'>📁 ${esc(d.split("/").pop())}（只在这个文件夹里）</option>`).join("")}</select></label>
         <label class="search">${icon("search")}<input data-pkm-q placeholder="搜名字或说明"></label></div><div class="pkm-list"></div></div></div>`;
     const draw = () => {
       const t = JSON.parse(st.target), q = st.q.toLowerCase(), have = new Set(mountsOf(t));
       const items = (S.packs || []).filter(p => !q || (p.name + " " + (p.desc || "")).toLowerCase().includes(q));
-      const groups = [["经验包", items.filter(p => p.kind !== "skill")], ...["Claude", "GPT", "通用"].map(w => [`${w} 的 Skill`, items.filter(p => p.kind === "skill" && p.owner === w)])];
+      const groups = [...["GPT", "通用"].map(w => [`${w} 的 Skill`, items.filter(p => p.kind === "skill" && p.owner === w)])];
       $(".pkm-list").innerHTML = groups.filter(([, l]) => l.length).map(([h, l]) => `<div class="pkm-g">${esc(h)}<span>${l.length}</span></div>` + l.map(p => `<div class="pkm-r">
           <span class="pkm-i">${p.kind === "skill" ? "🧩" : "📦"}</span><div><b>${esc(p.name)}${p.version ? " v" + esc(p.version) : ""}</b><span>${esc(p.desc || "")}</span></div>
           ${have.has(p.id) ? `<button class="btn sm ghost" data-pkm-off="${esc(p.id)}">已装 · 卸下</button>` : `<button class="btn sm primary" data-pkm-on="${esc(p.id)}">装上</button>`}</div>`).join("")).join("")
@@ -1129,7 +1092,7 @@
     ui.officeView ??= (() => { try { return localStorage.getItem("officeView") || "cards"; } catch { return "cards"; } })();
     shell(`<div class="head"><div><a class="back-lnk" href="#office">${icon("chev", "flip")}全部办公室</a><h1 id="of-t"></h1><p id="of-p"></p></div><div class="act" id="of-act"></div></div>
       <div class="of-grid"><div id="of-g"></div><div class="of-side"><div class="card" id="of-lu"></div><div class="card" id="of-pk"></div></div></div>`);
-    if (!o) { part("of-t", $("#of-t"), "办公室"); part("of-g", $("#of-g"), `<div class="card"><div class="empty"><div class="big">🏢</div>这间办公室近 7 天没人用</div></div>`); return; }
+    if (!o) { part("of-t", $("#of-t"), "办公室"); part("of-g", $("#of-g"), `<div class="card"><div class="empty"><div class="big">${icon("office")}</div>这间办公室近 7 天没人用</div></div>`); return; }
     part("of-t", $("#of-t"), esc(o.name));
     part("of-p", $("#of-p"), `${o.groups.filter(g => g.active).length} 个窗口在干活 · 近 7 天 ${o.groups.length} 个窗口 · 今天派活 ${o.today} 单`);
     part("of-act", $("#of-act"), `<label class="lu-sel">主题<select data-theme-sel="${esc(o.id)}">${(S.art.themes || []).map(t => `<option ${t.name === o.theme ? "selected" : ""}>${esc(t.name)}</option>`).join("")}</select></label>
@@ -1144,10 +1107,10 @@
       : `<div class="ogcards">${o.groups.map(g => {
           const rows = g.active ? groupIds(o, g).map(id => { const a = A(id), r = S.running.find(x => x.agent === id && x.room === g.id);
             const act = r ? (r.queued ? "排队：" + r.queued : r.task) : a.state === "working" ? ((a.acts[0] || {}).plain || "在干活") : id === o.agent && g.members.length > 1 ? "等队员交活" : (STATE[a.state] || {}).t;
-            return `<div class="ogr">${avatar(a, 26)}<div><b>${id === o.agent ? "👑 " : ""}${esc(a.name)}</b><span>${esc(act || "")}</span></div>${r ? `<span class="pill hp"><span data-since="${r.start}"></span></span>` : ""}</div>`; }).join("") : "";
+            return `<div class="ogr">${avatar(a, 26)}<div><b>${esc(a.name)}</b><span>${esc(act || "")}</span></div>${r ? `<span class="pill hp"><span data-since="${r.start}"></span></span>` : ""}</div>`; }).join("") : "";
           return `<div class="card ogcard ${g.active ? "on" : ""}"><div class="og-scene" ${sceneBg(o)}>${deskRow(o, g, 70)}</div>
             <div class="card-h"><h2 title="${esc(groupName(g))}">${esc(groupName(g))}</h2>${status(g)}</div>
-            <div class="card-b"><div class="small muted">最后使用 ${g.active ? "现在" : ago(g.last)} · 派活 ${g.jobs} 单${g.cwd ? ` · 📁 ${esc(g.cwd.split("/").pop())}${mountsOf({ dir: g.cwd }).length ? "（装了经验包）" : ""}` : ""}</div>${rows}</div></div>`;
+            <div class="card-b"><div class="small muted">最后使用 ${g.active ? "现在" : ago(g.last)} · 派活 ${g.jobs} 单${g.cwd ? ` · ${esc(g.cwd.split("/").pop())}${mountsOf({ dir: g.cwd }).length ? "（装了技能）" : ""}` : ""}</div>${rows}</div></div>`;
         }).join("")}</div>`);
   }
   document.addEventListener("click", async e => {
@@ -1160,7 +1123,7 @@
     if (x && o) await api("/api/office/lineup", { office: o.id, members: o.lineup.office.filter(id => id !== x.dataset.luX) });
     if (e.target.closest("[data-lu-reset]") && o && await api("/api/office/lineup", { office: o.id, reset: true })) toast("恢复成默认阵容了", "team");
     const pk = e.target.closest("[data-pk-off]");
-    if (pk && await api("/api/pack/mount", { pack: pk.dataset.pkOff, office: pk.dataset.pkOffice || undefined, dir: pk.dataset.pkDir || undefined, on: false })) toast("经验包卸下了", "close");
+    if (pk && await api("/api/pack/mount", { pack: pk.dataset.pkOff, office: pk.dataset.pkOffice || undefined, dir: pk.dataset.pkDir || undefined, on: false })) toast("技能卸下了", "close");
   });
   document.addEventListener("click", async e => {
     const b = e.target.closest("[data-join-agent]"); if (!b) return;
@@ -1178,7 +1141,7 @@
     const r = await api("/api/update?fresh=1"), box = $("#upd-res"); if (!r || !box) return;
     box.hidden = false;
     box.innerHTML = r.error ? `<span class="small muted">${esc(r.error)}</span>` : r.available
-      ? `<div class="lbl"><b>🎉 有新版本 ${esc(r.latest)}（现在 ${esc(r.current)}）</b><span style="white-space:pre-wrap">${esc(r.notes || "")}</span></div>
+      ? `<div class="lbl"><b>有新版本 ${esc(r.latest)}（现在 ${esc(r.current)}）</b><span style="white-space:pre-wrap">${esc(r.notes || "")}</span></div>
          <div class="row-end"><span class="small muted">源码装的：<span class="code-inline">cd ~/agentbus && git pull</span></span><button class="btn primary sm" data-updgo="${esc(r.url || "")}">去下载</button></div>`
       : `<span class="small muted">已经是最新版（${esc(r.current)}）</span>`;
   });
@@ -1192,7 +1155,7 @@
     if (t.matches("[data-lu-add]") && t.value) { await api("/api/office/lineup", { office: o.id, members: [...o.lineup.office, t.value] }); toast(`${A(t.value).name} 进了 ${o.name} 的战备`, "star"); }
     if (t.matches("[data-lu-prefer]")) await api("/api/office/lineup", { office: o.id, prefer: { [t.dataset.luPrefer]: t.value } });
     if (t.matches("[data-theme-sel]")) await api("/api/office/theme", { office: o.id, theme: t.value });
-    if (t.matches("[data-pk-add]") && t.value && await api("/api/pack/mount", { ...JSON.parse(t.value), on: true })) toast("经验包装好了，派活时会带上", "star");
+    if (t.matches("[data-pk-add]") && t.value && await api("/api/pack/mount", { ...JSON.parse(t.value), on: true })) toast("技能装好了，派活时会带上", "star");
   });
 
   // ---------- 聊天室 ----------
@@ -1217,18 +1180,7 @@
     if (!r || r.error || ui.chat.channel !== channel) return;
     ui.chat.data = r;
     if (route.page === "chat") paintChat();
-    if (route.page === "base") paintMiniChat();
-  }
-  function pChat() {
-    shell(`<div class="head"><div><h1>聊天室</h1><p>@ 队员就是派活，做完的回复发回群里；切到“群聊”，说一句话队员会轮流接着聊。不需要主位。</p></div></div>
-      <div class="chat"><aside class="ch-l" id="ch-l"></aside><section class="ch-m"><div class="ch-bar" id="ch-bar"></div><div class="ch-msgs" id="ch-msgs"></div>
-        <div class="ch-run" id="ch-run"></div>
-        <div class="ch-in" id="ch-in"><div class="ch-quick" id="ch-quick"></div>
-          <div class="ch-box"><div class="ch-field"><div class="ch-att" id="ch-att"></div><textarea id="ch-text" rows="2"></textarea>
-              <div class="ch-tools"><label class="ib ch-clip" title="加附件（也可以粘贴图片、把文件拖进来）">📎<input type="file" multiple id="ch-file" hidden></label><span class="small muted">Enter 发送 · Shift+Enter 换行 · 能粘贴图片、拖文件</span></div></div>
-            <button class="btn primary" id="ch-send">${icon("chev")}发送</button></div>
-          <div class="ch-pop" id="ch-pop" hidden></div></div></section></div>`);
-    if (!ui.chat.data || ui.chat.data.channel !== ui.chat.channel) loadChat(); else paintChat();
+    if (route.page === "rota") paintMiniChat();
   }
   function paintChat() {
     const d = ui.chat.data; if (!d || !$("#ch-l")) return;
@@ -1319,7 +1271,7 @@
     $("#sheet-bg").onchange = e => { if (e.target.matches("[data-csduty]")) st.duty = e.target.value; };
   }
   document.addEventListener("click", async e => {
-    if (route.page !== "chat" && route.page !== "base") return;
+    if (route.page !== "chat" && route.page !== "rota") return;
     const ax = e.target.closest("[data-attx]"); if (ax) { ui.chat.files.splice(Number(ax.dataset.attx), 1); return paintAtt(); }
     if (e.target.closest("#mc-send")) return sendChat(true);
     const mat = e.target.closest("[data-mcat]"); if (mat) return insertAt(mat.dataset.mcat, true);
@@ -1371,7 +1323,7 @@
   // 应用窗口里从访达拖文件进来：外壳直接给本地路径，不用复制
   try {
     window.__TAURI__ && window.__TAURI__.event.listen("tauri://drag-drop", ev => {
-      if (route.page !== "chat" && route.page !== "base") return;
+      if (route.page !== "chat" && route.page !== "rota") return;
       for (const pth of (ev.payload || {}).paths || []) ui.chat.files.push({ path: pth, name: pth.split("/").pop(), image: /\.(png|jpe?g|gif|webp|heic)$/i.test(pth) });
       paintAtt();
     });
@@ -1390,39 +1342,7 @@
     paintAtt();
   }
 
-  // ---------- 战报 ----------
-  async function pReport() {
-    shell(`<div class="head"><div><h1>战报</h1><p>一批活做完来这里结算：真实花掉的金币（DeepSeek 余额差）和体力（GPT 额度百分比）。几单同时跑会合并计算，不重复。</p></div>
-      <div class="act" id="newbatch"></div></div><div class="picker" id="picker" style="margin-bottom:16px"></div><div id="rep"></div>`);
-    if (ui.batch === null) ui.batch = S.batch || "";
-    const opts = [...new Set([S.batch, ...S.batches].filter(Boolean))];
-    part("picker", $("#picker"), `<button class="fchip all ${ui.batch === "" ? "on" : ""}" data-b="">全部</button>` + opts.map(b => `<button class="fchip all ${ui.batch === b ? "on" : ""}" data-b="${esc(b)}">${esc(b)}${b === S.batch ? " · 当前" : ""}</button>`).join(""));
-    if (part("newbatch", $("#newbatch"), `<label class="search" style="width:220px">${icon("plus")}<input id="nb" placeholder="开新一批，比如 周报-1111"></label><button class="btn primary" id="nb-go">开始</button>`))
-      $("#nb-go").onclick = async () => { const v = $("#nb").value.trim(); if (!v) return; if (await api("/api/batch", { batch: v })) { ui.batch = v; painted = { __shell: true }; toast(`开始新一批：${v}`, "report"); } };
-    const b = await api(`/api/bill?batch=${encodeURIComponent(ui.batch)}`) || { per_agent: [] };
-    const per = b.per_agent || [];
-    const runs = per.reduce((s, r) => s + r.runs, 0), secs = per.reduce((s, r) => s + r.seconds, 0);
-    const wk = per.reduce((s, r) => s + (r.weekly || 0), 0), fh = per.reduce((s, r) => s + (r.five_hour || 0), 0);
-    const hasGpt = per.some(r => A(r.agent).billing === "codex");
-    const credits = per.reduce((s, r) => s + (r.credits || 0), 0);
-    const mvp = per.slice().sort((x, y) => y.runs - x.runs)[0];
-    const maxRuns = Math.max(1, ...per.map(r => r.runs));
-    part("rep", $("#rep"), !per.length ? `<div class="card"><div class="empty"><div class="big">🏆</div>这一批还没有记账的任务<br><span class="small">用 agentbus 派活会自动记账</span></div></div>` : `
-      <div class="tiles">
-        <div class="card tile"><div class="k"><span class="ki gold">${icon("coin")}</span>金币消耗</div><div class="v">${money(b.total_cny)}</div><div class="s">DeepSeek 余额差</div></div>
-        <div class="card tile"><div class="k"><span class="ki hp">${icon("bolt")}</span>GPT 体力</div><div class="v">${wk ? "-" + wk.toFixed(0) + "%" : hasGpt ? "<1%" : "—"}</div><div class="s">${hasGpt ? `本周额度 · 5 小时 -${fh.toFixed(0)}%` : "这一批没用 GPT"}${credits > 0.01 ? ` · <b style="color:var(--hp-low)">付费 credits -${credits.toFixed(1)}</b>` : ""}</div></div>
-        <div class="card tile"><div class="k"><span class="ki acc">${icon("quests")}</span>完成任务</div><div class="v">${runs}</div><div class="s">${per.length} 位队员参与</div></div>
-        <div class="card tile"><div class="k"><span class="ki blue">${icon("clock")}</span>总用时</div><div class="v">${mins(secs)}</div><div class="s">各任务用时相加</div></div></div>
-      ${mvp ? `<div class="mvp"><span class="crown">👑</span>${avatar(A(mvp.agent), 56)}<div><h3>本批 MVP · ${esc(A(mvp.agent).name)}</h3><p>完成 ${mvp.runs} 个任务，用时 ${mins(mvp.seconds)}</p></div></div>` : ""}
-      <div class="report"><div class="card"><div class="card-h"><h2>队员消耗</h2></div><div class="card-b">${per.map(r => { const a = A(r.agent); return `<div class="brk">${avatar(a, 34)}<div><div class="nm">${esc(a.name)}</div><div class="bar"><i style="width:${r.runs / maxRuns * 100}%"></i></div></div>
-          <div class="val">${r.cny ? money(r.cny) : r.weekly || r.five_hour ? `体力 -${r.weekly || r.five_hour}%` : BILLING[a.billing] || "—"}<small>${r.runs} 次 · ${mins(r.seconds)}${r.unknown ? ` · ${r.unknown} 次无数据` : ""}</small></div></div>`; }).join("")}</div></div>
-        <div class="card"><div class="card-h"><h2>任务明细</h2></div><div class="card-b">${(b.records || []).slice().reverse().slice(0, 30).map(r => { const a = A(r.agent); return `<div class="brk">${avatar(a, 30)}<div style="min-width:0"><div class="nm" style="font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${U(r.task)}</div><div class="small muted">${esc(a.name)}${r.tag ? " · " + esc(r.tag) : ""} · ${mins(r.seconds)}</div></div><div class="val">${costText(r.cost) || "—"}${r.cost && r.cost.merged ? `<small>${r.cost.merged} 单合并计算</small>` : ""}</div></div>`; }).join("")}</div></div></div>
-      ${S.agents.some(a => a.billing === "claude" && a.installed) ? `<p class="small muted" style="margin-top:14px">Claude 额度看不到：订阅用量只在加密的登录信息后面，agentbus 不去读。</p>` : ""}`);
-  }
-  document.addEventListener("click", e => { if (route.page !== "report") return; const b = e.target.closest("[data-b]"); if (b) { ui.batch = b.dataset.b; painted.picker = painted.rep = null; pReport(); } });
-
   // ---------- 项目 ----------
-  $("#proj").addEventListener("click", e => { e.stopPropagation(); const bo = S && baseOffice(); location.hash = bo ? "#office/" + encodeURIComponent(bo.id) : "#office"; });
   function openProjPop(anchor) {
     closePop();
     const pop = document.createElement("div"); pop.className = "pop proj-pop"; pop.id = "pop";
@@ -1430,7 +1350,6 @@
     pop.innerHTML = `<h4>切换项目</h4><p class="hint">每个项目有自己的阵容、职能和项目说明；悬浮窗和右侧浏览器一起切换</p>
       ${item("", "无项目", "通用阵容")}${S.projects.map(p => item(p, p, "")).join("")}
       <div class="pop-sep"></div><button class="pa" data-newproj><span class="pick">${icon("plus")}</span><span class="nm">新建项目</span></button>
-      <a class="pa" href="#playbook" data-close><span class="pick">${icon("skills")}</span><span class="nm">经验包</span></a>
       <a class="pa" href="#settings" data-close><span class="pick">${icon("settings")}</span><span class="nm">项目说明和文件夹</span></a>`;
     document.body.appendChild(pop);
     const r = anchor.getBoundingClientRect();
@@ -1439,7 +1358,7 @@
     pop.style.top = Math.max(12, Math.min(r.top, innerHeight - pop.offsetHeight - 12)) + "px";
     pop.onclick = async e => {
       const u = e.target.closest("[data-use]");
-      if (u) { closePop(); if (await api("/api/project/use", { name: u.dataset.use })) { toast(u.dataset.use ? `切到项目「${u.dataset.use}」` : "切到无项目", "folder"); if (u.dataset.use) askPlaybook(); } return; }
+      if (u) { closePop(); if (await api("/api/project/use", { name: u.dataset.use })) { toast(u.dataset.use ? `切到项目「${u.dataset.use}」` : "切到无项目", "folder"); } return; }
       if (e.target.closest("[data-newproj]")) { closePop(); newProject(); return; }
       if (e.target.closest("[data-close]")) closePop();
     };
@@ -1459,7 +1378,7 @@
     f.onsubmit = async e => {
       e.preventDefault();
       const d = Object.fromEntries(new FormData(f));
-      if (await api("/api/project/new", { ...d, copy })) { $("#layer").innerHTML = ""; toast(`项目「${d.name}」建好了`, "folder"); askPlaybook(true); }
+      if (await api("/api/project/new", { ...d, copy })) { $("#layer").innerHTML = ""; toast(`项目「${d.name}」建好了`, "folder"); }
     };
     f.elements.name.focus();
   }
@@ -1476,252 +1395,6 @@
     });
   }
 
-  // ---------- 经验包 ----------
-  // 选项目时问一句：按项目文档干活（默认），还是用经验包（多半是导入了别人的）
-  async function askPlaybook(isNew) {
-    const pb = await api("/api/playbook"); if (!pb) return;
-    const docs = pb.docs || [];
-    const body = pb.has
-      ? `<p>这个项目有经验包 <b>「${esc(pb.manifest.name)}」v${esc(pb.manifest.version)}</b>：${pb.steps.length} 步工作流、${pb.lessons.length} 条经验。用上之后，派活时每个 agent 会自动带上它那一步的做法和相关经验。</p>`
-      : `<p>这个项目还没有经验包。${docs.length ? `在项目里找到 ${docs.length} 份现成的经验文档，可以让主位整理成经验包：` : "以后干活攒下的经验可以慢慢沉淀进来。"}</p>${docs.length ? `<ul class="docs">${docs.slice(0, 6).map(d => `<li>${esc(d.split("/").slice(-2).join("/"))}</li>`).join("")}</ul>` : ""}`;
-    $("#layer").innerHTML = `<div class="sheet-bg" id="sheet-bg"><div class="modal"><h2>${icon("skills")} 怎么开始「${esc(pb.project)}」？</h2>${body}
-      <div class="choice">
-        <button class="opt on" data-pb="scratch"><b>按项目里的文档干活（推荐）</b><span>主位和队员照项目文件夹里的说明、复盘经验来做，新规矩直接写进这些文档${pb.has ? "；经验包留着，分享时再导出" : ""}</span></button>
-        ${pb.has ? `<button class="opt" data-pb="merge"><b>把经验包融合进本地文档</b><span>适合导入了别人的经验包：主位对比你的工作流和复盘文档，把值得加的写进本地文件，你确认后才改</span></button>`
-                 : docs.length ? `<button class="opt" data-pb="draft"><b>整理成经验包（分享用）</b><span>主位读这些文档，整理出一份可以导出分享的经验包，整理好你再过目</span></button>` : ""}</div>
-      <div class="modal-act"><button class="btn ghost" id="pb-later">以后再说</button></div></div></div>`;
-    $("#pb-later").onclick = () => { $("#layer").innerHTML = ""; if (isNew) location.hash = "#team"; };
-    $$("[data-pb]").forEach(b => b.onclick = async () => {
-      const v = b.dataset.pb;
-      if (v === "use") await api("/api/playbook/equip", { enabled: true });
-      if (v === "scratch" && pb.has) await api("/api/playbook/equip", { enabled: false });
-      if (v === "draft") { const r = await api("/api/playbook/draft", {}); if (r) toast(`已交给主位 ${A(r.lead).name} 整理，好了会出现在「经验」页`, "skills"); }
-      if (v === "fit") { const r = await api("/api/playbook/fit", {}); if (r) return fitStarted(r); }
-      if (v === "merge") { const r = await api("/api/playbook/merge", {}); if (r && r.mode === "chat") return fitStarted({ ...r, merge: true }); }
-      $("#layer").innerHTML = "";
-      location.hash = v === "use" || v === "draft" || v === "fit" ? "#playbook" : isNew ? "#team" : location.hash;
-      painted.pb = null;
-    });
-  }
-  // 主位是桌面端（比如 Claude）：分析在它自己的对话里做，这里告诉主人去说一句
-  function fitStarted(r) {
-    const a = A(r.lead);
-    if (r.mode !== "chat") { toast(`交给主位 ${a.name} 分析你的习惯，几分钟后看建议`, "star"); return; }
-    $("#layer").innerHTML = `<div class="sheet-bg" id="sheet-bg"><div class="modal"><div style="display:flex;gap:12px;align-items:center">${avatar(a, 48)}<div><h2>交给主位 ${esc(a.name)}</h2><p class="muted small" style="margin:2px 0 0">主位在你和它的对话里分析，最了解你的习惯</p></div></div>
-      <p>在主位的对话里说一句：</p><pre class="cmd">${esc(r.say)}</pre>
-      <p class="small muted">${r.merge ? "它会把经验包和你本地的工作流、复盘文档逐条对比，列出值得加的、冲突的，你同意后它才改本地文件。" : r.refresh ? "它会读项目里的文档，整理出新版经验包；好了「经验」页会出现「换成新版」，旧版留档。" : "它会读你的习惯和派活记录，写出装配建议；建议会出现在「经验」页，你逐项确认后才生效。"}</p>
-      <div class="modal-act"><button class="btn ghost" id="fit-x">知道了</button>${a.open && a.open.app ? `<button class="btn primary" data-open="${esc(a.id)}" data-how="app">${icon("open")}打开 ${esc(a.name)}</button>` : ""}</div></div></div>`;
-    $("#fit-x").onclick = () => ($("#layer").innerHTML = "");
-    $("#sheet-bg").onclick = e => { if (e.target.id === "sheet-bg") $("#layer").innerHTML = ""; };
-    location.hash = "#playbook";
-  }
-  const ui_pb = { filter: "all", q: "", open: null, tab: null };
-  // 导入经验包：拖进来、点按钮都走这里。没有项目就按经验包名字新建；导入完已经按这台电脑迁移好，直接能用
-  async function importPack(f) {
-    if (!/\.(zip|agentpack)$/i.test(f.name)) return toast("这不是经验包（要 .agentpack.zip）", "close");
-    const has = painted.pbHas;
-    if (has && !(await askBox(`导入「${f.name}」？`, "这个项目原来的经验包会先整个备份（改名留着），不会删", "导入"))) return;
-    const buf = new Uint8Array(await f.arrayBuffer()); let bin = ""; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
-    const r = await api("/api/playbook/import", { data: btoa(bin) });
-    if (!r) return;
-    ui_pb.tab = "map"; ui_pb.migHide = null;
-    const miss = ((r.migration || {}).requires || []).filter(x => !x.have).length;
-    toast(`导入了「${r.name}」${r.created ? `，新建了项目「${r.created}」` : ""}${miss ? `；你电脑上缺 ${miss} 样东西，已改成替代做法` : "，已按你的队员安排好"}`, "skills");
-    painted.pb = painted.pbact = null; pPlaybook();
-  }
-  addEventListener("dragover", e => { if (route.page === "playbook") { e.preventDefault(); document.body.classList.add("pb-dragging"); } });
-  addEventListener("dragleave", e => { if (!e.relatedTarget) document.body.classList.remove("pb-dragging"); });
-  addEventListener("drop", e => { document.body.classList.remove("pb-dragging"); if (route.page !== "playbook") return; e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) importPack(f); });
-  async function pPlaybook() {
-    shell(`<div class="head"><div><h1>经验</h1><p id="pb-sub">经验包是分享用的：把你的经验导出给别人，或者导入别人的、融合进你的本地文档。干活以本地文档为准。</p></div><div class="act" id="pb-act"></div></div><div id="pb"></div>`);
-    const pb = await api("/api/playbook"); if (!pb) return;
-    painted.pbHas = pb.has;
-    // 还没有经验包（包括刚装好、一个项目都没有的新用户）：导入是第一件事，拖进来或点按钮都行
-    const importCard = (title, extra = "") => `<div class="card pb-drop" data-pbdrop><div class="empty"><div class="big">📦</div>${title}
-        <br><span class="small">别人发给你的 .agentpack.zip 拖到这里，或者点下面的按钮。导入时会按你电脑上的队员和工具自动调整做法，缺什么会列出来</span>
-        <div style="margin-top:14px"><button class="btn primary" data-pbimport>${icon("plus")}导入经验包</button></div>${extra}</div></div>`;
-    if (pb.project === "通用") { part("pb", $("#pb"), importCard("还没有经验包", `<div class="small muted" style="margin-top:10px">导入后会按经验包的名字新建一个项目</div>`)); part("pbact", $("#pb-act"), ""); return; }
-    if (!pb.has) {
-      part("pbact", $("#pb-act"), "");
-      part("pb", $("#pb"), importCard(`「${esc(pb.project)}」还没有经验包`, pb.drafting ? `<div class="small muted" style="margin-top:10px">主位正在整理，好了会自动出现在这里</div>`
-        : pb.docs.length ? `<div style="margin-top:10px"><button class="btn ghost sm" id="pb-draft">${icon("skills")}或者：让主位把项目里的 ${pb.docs.length} 份文档整理成经验包</button></div>` : ""));
-      const d = $("#pb-draft"); if (d) d.onclick = async () => { const r = await api("/api/playbook/draft", {}); if (r) { toast(`已交给 ${A(r.lead).name} 整理`, "skills"); painted.pb = null; pPlaybook(); } };
-      return;
-    }
-    const m = pb.manifest;
-    part("pbact", $("#pb-act"), `<button class="btn ghost sm" data-pbexport title="打包分享给别人：自动去掉路径、名字、密钥">导出</button><button class="btn ghost sm" data-pbimport title="导入别人的经验包：原来的会先备份">导入</button>
-      ${pb.docs.length ? `<button class="btn ${pb.migration ? "ghost sm" : "primary"}" data-pbmerge title="对比本地的工作流和复盘文档，把值得加的写进本地文件，你确认后才改">融合进本地文档</button>` : ""}
-      <div class="seg" title="一般不用：干活以本地文档为准"><button class="${pb.enabled ? "on" : ""}" data-pbon="1">派活时带上</button><button class="${pb.enabled ? "" : "on"}" data-pbon="0">不带</button></div>`);
-    if (pb.fitting) setTimeout(() => { if (route.page === "playbook") { painted.pb = painted.pbact = null; pPlaybook(); } }, 8000); // 分析中：隔几秒看一眼
-    const lessons = pb.lessons.filter(x => (ui_pb.filter === "all" || (ui_pb.filter === "off" ? !x.on : x.scope === ui_pb.filter)) && (!ui_pb.q || x.text.includes(ui_pb.q) || (x.tags || []).some(t => t.includes(ui_pb.q))));
-    const ps = pb.personal || {}, nMine = Object.keys(ps.steps || {}).length + (ps.lessons || []).length;
-    const TABS = [["map", "总览"], ["flow", "工作流", `${pb.steps.filter(x => x.on).length}/${pb.steps.length}`], ["lessons", "经验", (pb.proposals || []).length ? `新 ${pb.proposals.length}` : `${pb.lessons.filter(x => x.on).length}/${pb.lessons.length}`],
-      ["mine", "我的习惯", nMine || ""], ["fit", "装配建议", pb.proposal || pb.fitting ? "●" : ""]];
-    if (!TABS.some(t => t[0] === ui_pb.tab)) ui_pb.tab = "map";
-    const body = {
-      map: () => migrationHTML(pb) + mapHTML(pb) + `<div class="pb-stats">
-          <button class="pbs" data-pbtab="flow"><b>${pb.steps.filter(x => x.on).length}<small>/${pb.steps.length}</small></b><em>步骤</em></button>
-          <button class="pbs" data-pbtab="lessons"><b>${pb.lessons.filter(x => x.on).length}<small>/${pb.lessons.length}</small></b><em>经验</em></button>
-          <button class="pbs" data-pbtab="mine"><b>${nMine}</b><em>我的习惯</em></button></div>
-        ${pb.proposal ? `<button class="fit-banner go" data-pbtab="fit">${avatar(A(S.lead || "claude"), 28)}<span>主位给了装配建议，等你确认</span>${icon("chev")}</button>` : ""}`,
-      flow: () => `<div class="flow">${pb.steps.map(st => { const w = st.who[0]; return `<div class="fstep ${st.on ? "" : "off"} ${ui_pb.open === st.id ? "open" : ""}" data-step="${esc(st.id)}">
-        <div class="fs-top"><span class="fs-n">${st.step}</span><b data-notr>${esc(st.name)}</b><button class="sw ${st.on ? "on" : ""}" data-stepsw="${esc(st.id)}" role="switch" aria-checked="${st.on}" title="${st.on ? "卸下这一步" : "装上这一步"}"></button></div>
-        <p>${U(st.description)}</p>
-        <div class="fs-caps">${st.caps_names.map(c => `<span class="pill">${esc(c)}</span>`).join("")}${st.scope === "通用" ? `<span class="pill accent">通用</span>` : ""}${(ps.steps || {})[st.id] ? `<span class="pill gold">按你的习惯改</span>` : ""}</div>
-        <div class="fs-who">${w ? `${avatar(A(w.id), 24)}<span>${esc(w.name)}${w.level === "prefer" ? " · 主力" : ""}</span>${w.lack.length ? `<em>缺：${esc(w.lack.join("、"))}</em>` : ""}` : `<span class="muted">还没人负责</span>`}<span class="uses">用过 ${st.uses} 次</span></div>
-        ${ui_pb.open === st.id ? `<pre class="fs-body">${esc((pb.stepBodies || {})[st.id] || "")}</pre>` : ""}</div>`; }).join("")}</div>`,
-      lessons: () => ((pb.proposals || []).length ? `<div class="card props"><div class="props-h"><b>待采纳 ${pb.proposals.length} 条</b><span class="small muted">队员干活时提的，采纳了才会在派活时带上</span></div>
-          ${pb.proposals.map(x => `<div class="prop">${avatar(A(x.from) || { color: "#999" }, 26)}<div class="ls-m"><div data-notr>${esc(x.text)}</div><div class="ls-t">${(x.tags || []).map(t => `<span class="chip-s">${esc(t)}</span>`).join("")}<span class="muted small">${esc((A(x.from) || {}).name || x.from)} · ${esc(x.date)}</span></div></div>
-            <button class="btn sm ghost" data-prop="${esc(x.pid)}" data-v="0">不要</button><button class="btn sm primary" data-prop="${esc(x.pid)}" data-v="1">采纳</button></div>`).join("")}</div>` : "") + `<div class="toolbar"><div class="seg">${[["all", "全部"], ["通用", "通用"], ["本项目", "本项目"], ["off", "已卸下"]].map(([k, t]) => `<button class="${ui_pb.filter === k ? "on" : ""}" data-lf="${k}">${t}</button>`).join("")}</div>
-        <label class="search">${icon("search")}<input id="pb-q" placeholder="搜经验或岗位" value="${esc(ui_pb.q)}"></label></div>
-        <div class="card lessons">${lessons.map(x => `<div class="ls ${x.on ? "" : "off"}"><button class="sw ${x.on ? "on" : ""}" data-lsw="${esc(x.id)}" role="switch" aria-checked="${x.on}"></button>
-        <div class="ls-m"><div data-notr>${esc(x.text)}</div><div class="ls-t">${(x.tags || []).map(t => `<span class="chip-s">${esc(t)}</span>`).join("")}<span class="pill ${x.scope === "通用" ? "accent" : ""}">${esc(x.scope)}</span><span class="muted small">用过 ${x.uses} 次</span></div></div><button class="ib ls-ar" data-lsar="${esc(x.id)}" title="归档：以后不再带上（不删）">${icon("close")}</button></div>`).join("") || `<div class="empty">没有符合的经验</div>`}</div>`,
-      mine: () => personalHTML(pb) || `<div class="card"><div class="empty"><div class="big">⭐</div>还没有你的习惯<br><span class="small">点「融入我的习惯」，主位会从你的文档里提炼</span></div></div>`,
-      fit: () => pb.fitting ? `<div class="fit-banner">${avatar(A(S.lead || "claude"), 28)}<span>主位 ${esc(A(S.lead || "claude").name)} 正在读你的习惯，好了会出现在这里…</span></div>`
-        : pb.proposal ? wizardHTML(pb) : `<div class="card"><div class="empty"><div class="big">🧩</div>现在没有待确认的建议<br><span class="small">主位会对照你的习惯，告诉你哪些步骤直接用、哪些改、哪些跳过</span><div style="margin-top:14px"><button class="btn primary" data-fit>${icon("star")}融入我的习惯</button></div></div></div>`,
-    };
-    part("pb", $("#pb"), `
-      <div class="pb-hero ${pb.enabled ? "" : "dim"}"><div class="pb-ic">📦</div><div><h2><span data-notr>${esc(m.name)}</span> <span class="pill">v${esc(m.version)}</span>${pb.enabled ? `<span class="pill hp">派活时带上</span>` : ""}${m.imported ? `<span class="pill accent">导入于 ${esc(m.imported)}</span>` : ""}</h2>
-        <p>${U(m.description || "")}</p></div></div>
-      ${pb.draft ? `<div class="fit-banner"><span>按项目文档整理的新版已经写好了，换上后再导出分享（旧版整个留档）。</span><button class="btn sm primary" data-pbadopt>换成新版</button></div>`
-        : pb.stale ? `<div class="fit-banner"><span>经验包是 ${esc(pb.stale.pb_date)} 整理的，之后项目文档又改过（${esc(pb.stale.newer.join("、"))}）。分享前先按文档更新一下。</span><button class="btn sm" data-pbrefresh>按文档更新</button></div>` : ""}
-      <div class="withnav"><nav class="sidenav">${TABS.map(([k, t, n]) => `<button class="${ui_pb.tab === k ? "on" : ""}" data-pbtab="${k}">${t}${n ? `<em class="${n === "●" ? "dot" : ""}">${n}</em>` : ""}</button>`).join("")}</nav>
-      <div class="pb-body">${body[ui_pb.tab]()}</div></div>`);
-    const q = $("#pb-q"); if (q && !q.oninput) q.oninput = e => { ui_pb.q = e.target.value.trim(); painted.pb = null; pPlaybook(); };
-  }
-  let rsT; addEventListener("resize", () => { clearTimeout(rsT); rsT = setTimeout(() => { if (route.page === "playbook" && ui_pb.tab === "map") { painted.pb = null; pPlaybook(); } }, 200); });
-  // 迁移报告：导入时按这台电脑自动调整的结果——每一步谁来做、缺哪些工具 / 资料库 / skill、缺了怎么办
-  function migrationHTML(pb) {
-    const g = pb.migration; if (!g || ui_pb.migHide === g.date) return "";
-    const ST = { ok: ["✓", "ok", "有人负责"], auto: ["↺", "ok", "自动安排"], partial: ["!", "warn", "能力不全"], manual: ["✗", "bad", "没人能做"] };
-    const miss = (g.requires || []).filter(r => !r.have), have = (g.requires || []).filter(r => r.have);
-    const bad = g.steps.filter(x => x.status === "partial" || x.status === "manual").length;
-    return `<div class="card mig"><div class="mig-h"><b>已按你的电脑调整好</b><span class="small muted">${esc(g.date)} · ${g.steps.length} 步${bad ? `，${bad} 步要留意` : "都有人做"}${miss.length ? ` · 缺 ${miss.length} 样东西` : ""}</span>
-        <button class="btn sm ghost" data-pbmig title="装了缺的东西、换了队员后，再查一遍">重新检查</button><button class="ib" data-pbmighide="${esc(g.date)}" title="收起">${icon("close")}</button></div>
-      <div class="mig-steps">${g.steps.map(x => { const t = ST[x.status] || ST.ok; return `<div class="mig-s ${t[1]}"><i>${t[0]}</i><b data-notr>${esc(x.name)}</b>
-        <span>${x.agent ? `${avatar(A(x.agent), 18)}${esc(x.agent_name)}` : "主位或你自己做"}</span><em>${t[2]}${x.lack.length ? "：缺 " + esc(x.lack.join("、")) : ""}</em></div>`; }).join("")}</div>
-      ${miss.length ? `<div class="mig-req"><div class="small"><b>你电脑上没有这些</b>（相关步骤已经改成替代做法，派活时自动告诉队员；装上后点「重新检查」）</div>
-        ${miss.map(r => `<div class="mig-r"><span class="pill">${esc(r.kind_name)}</span><b data-notr>${esc(r.name)}</b><span class="small muted">${r.steps.length ? "用在：" + esc(r.steps.map(id => (pb.steps.find(s => s.id === id) || {}).name || id).join("、")) : "全流程"}</span>${r.hint ? `<span class="small">${esc(r.hint)}</span>` : ""}</div>`).join("")}</div>` : ""}
-      ${have.some(r => r.bundled) ? `<div class="small muted mig-ok">包里带的 ${have.filter(r => r.bundled).length} 个脚本已经放进项目文件夹 ${esc(pb.root || "")}</div>` : ""}</div>`;
-  }
-  // 经验包一图：按前置关系分层，从左到右（窄屏从上到下），并行的步骤上下排开，简单连线
-  function mapHTML(pb) {
-    const ps = pb.personal || {}, steps = pb.steps, by = Object.fromEntries(steps.map(s => [s.id, s]));
-    const depth = {}; const dep = s => depth[s.id] ??= (s.after || []).reduce((d, x) => by[x] ? Math.max(d, dep(by[x]) + 1) : d, 0);
-    steps.forEach(dep);
-    const layers = []; steps.forEach(s => (layers[depth[s.id]] ||= []).push(s));
-    const avail = Math.max(320, ($("#page") || document.body).clientWidth - 112 - (innerWidth >= 760 ? 176 : 0)), L = layers.length, wide = Math.max(...layers.map(l => l.length));
-    const vertical = avail / L < 120;
-    const colW = vertical ? Math.min(180, avail / wide) : Math.min(190, avail / L), rowH = vertical ? 142 : 138;
-    const W = vertical ? wide * colW : L * colW, H = (vertical ? L : wide) * rowH + 8;
-    const pos = {};
-    layers.forEach((l, i) => l.forEach((s, j) => {
-      const off = (j - (l.length - 1) / 2);
-      pos[s.id] = vertical ? [W / 2 + off * colW, i * rowH + 40] : [i * colW + colW / 2, H / 2 - 22 + off * rowH];
-    }));
-    const R = 30;
-    const edges = steps.flatMap(s => (s.after || []).filter(x => pos[x]).map(x => {
-      const [x1, y1] = pos[x], [x2, y2] = pos[s.id], off = !by[x].on || !s.on;
-      const d = vertical ? `M${x1} ${y1 + R + 48} C${x1} ${(y1 + y2) / 2} ${x2} ${(y1 + y2) / 2} ${x2} ${y2 - R - 6}`
-                         : `M${x1 + R + 2} ${y1} C${(x1 + x2) / 2} ${y1} ${(x1 + x2) / 2} ${y2} ${x2 - R - 6} ${y2}`;
-      return `<path class="${off ? "off" : ""}" d="${d}" marker-end="url(#fl-arrow)"/>`;
-    })).join("");
-    const lessonsOf = st => pb.lessons.filter(x => x.on && (x.tags || []).some(t => st.tags.includes(t))).length;
-    const nodes = steps.map(st => {
-      const [x, y] = pos[st.id], w = st.who[0], n = lessonsOf(st), mine = (ps.steps || {})[st.id];
-      return `<button class="fnode ${st.on ? "" : "off"}" style="left:${x}px;top:${y - R}px;width:${colW - 14}px" data-mapstep="${esc(st.id)}" title="${esc(st.description)}">
-        <span class="fn-av">${w ? avatar(A(w.id), 2 * R) : `<span class="fn-q">?</span>`}<i class="fn-n">${st.step}</i>${mine ? `<i class="fn-star" title="按你的习惯改过">★</i>` : ""}</span>
-        <b data-notr>${esc(st.name)}</b><span class="fn-who ${w ? "" : "none"}">${w ? esc(w.name) : "待分配"}</span>${n ? `<em class="fn-ls">${n} 条经验</em>` : ""}</button>`;
-    }).join("");
-    return `<div class="flowmap ${pb.enabled ? "" : "dim"}"><div class="fm-in" style="width:${W}px;height:${H}px">
-      <svg width="${W}" height="${H}" aria-hidden="true"><defs><marker id="fl-arrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1 9 5 1 9" fill="none"/></marker></defs>${edges}</svg>${nodes}</div></div>`;
-  }
-  // 装配向导：主位的建议已预选，主人逐项确认
-  const wz = { steps: {}, lessons: {}, personal: {}, assign: {}, showAll: false };
-  function wizardHTML(pb) {
-    const p = pb.proposal;
-    if (p.error) return `<div class="card wizard"><div class="card-b"><b>${esc(p.error)}</b> <button class="btn sm" data-fit>重新分析</button></div></div>`;
-    const stepName = id => (pb.steps.find(x => x.id === id) || {}).name || id;
-    const lesson = id => pb.lessons.find(x => x.id === id) || { text: id };
-    for (const x of p.steps || []) wz.steps[x.id] ??= { decision: x.decision, note: x.note || "" };
-    for (const x of p.lessons || []) wz.lessons[x.id] ??= x.decision !== "skip";
-    (p.personal || []).forEach((x, i) => (wz.personal[i] ??= true));
-    (p.assign || []).forEach((x, i) => (wz.assign[i] ??= true));
-    const DEC = [["use", "直接用"], ["adapt", "按习惯改"], ["skip", "跳过"]];
-    const skips = (p.lessons || []).filter(x => x.decision === "skip"), keep = (p.lessons || []).filter(x => x.decision !== "skip");
-    return `<div class="card wizard"><div class="wz-h">${avatar(A(S.lead || "claude"), 36)}<div><b>主位的装配建议</b><p>${esc(p.summary || "")}</p></div></div>
-      <div class="wz-sec"><h3>1. 每一步怎么用</h3>${(p.steps || []).map(x => { const c = wz.steps[x.id]; return `<div class="wz-row">
-        <div class="wz-l"><b>${esc(stepName(x.id))}</b><span>${esc(x.reason || "")}</span>${c.decision === "adapt" ? `<textarea class="inp" data-wznote="${esc(x.id)}" rows="2" placeholder="按你的习惯，这一步怎么改">${esc(c.note)}</textarea>` : ""}</div>
-        <div class="seg">${DEC.map(([v, t]) => `<button class="${c.decision === v ? "on" : ""}" data-wzstep="${esc(x.id)}" data-v="${v}">${t}</button>`).join("")}</div></div>`; }).join("")}</div>
-      ${(p.conflicts || []).length ? `<div class="wz-sec"><h3>2. 和你习惯冲突的地方</h3>${p.conflicts.map(x => `<div class="wz-conf"><div><span class="pill">经验包</span>${esc(x.pack)}</div><div><span class="pill gold">你的习惯</span>${esc(x.habit)}</div><div class="sug">建议：${esc(x.suggest)}</div></div>`).join("")}</div>` : ""}
-      <div class="wz-sec"><h3>3. 经验用哪些</h3>${skips.map(x => `<label class="wz-chk"><input type="checkbox" data-wzlesson="${esc(x.id)}" ${wz.lessons[x.id] ? "checked" : ""}><span>${esc(lesson(x.id).text)}<em>建议不用：${esc(x.reason || "")}</em></span></label>`).join("") || `<p class="small muted">主位建议全部照用</p>`}
-        ${keep.length ? `<button class="btn sm ghost" data-wzall>${wz.showAll ? "收起" : `其余 ${keep.length} 条建议照用，展开看看`}</button>` : ""}
-        ${wz.showAll ? keep.map(x => `<label class="wz-chk"><input type="checkbox" data-wzlesson="${esc(x.id)}" ${wz.lessons[x.id] ? "checked" : ""}><span>${esc(lesson(x.id).text)}</span></label>`).join("") : ""}</div>
-      ${(p.personal || []).length ? `<div class="wz-sec"><h3>4. 从你的习惯里提炼的新规矩</h3>${p.personal.map((x, i) => `<label class="wz-chk"><input type="checkbox" data-wzp="${i}" ${wz.personal[i] ? "checked" : ""}><span>${esc(x.text)}<em>${(x.tags || []).map(esc).join("、")} · 出处：${esc(x.reason || "")}</em></span></label>`).join("")}</div>` : ""}
-      ${(p.assign || []).length ? `<div class="wz-sec"><h3>5. 每一步交给谁</h3>${p.assign.map((x, i) => `<label class="wz-chk"><input type="checkbox" data-wza="${i}" ${wz.assign[i] ? "checked" : ""}><span>${esc(stepName(x.step))} → ${avatar(A(x.agent), 20)} <b>${esc(A(x.agent).name)}</b><em>${esc(x.reason || "")}</em></span></label>`).join("")}</div>` : ""}
-      <div class="wz-act"><button class="btn ghost" data-wzdrop>先不装</button><button class="btn primary" data-wzok>${icon("check")}确认装配</button></div></div>`;
-  }
-  function personalHTML(pb) {
-    const ps = pb.personal || {}, steps = Object.entries(ps.steps || {}), ls = ps.lessons || [];
-    if (!steps.length && !ls.length) return "";
-    return `<div class="section-t"><h2>我的习惯</h2><span>个人层，只在你这台电脑上；派活时优先于经验包原文${ps.applied ? " · " + esc(ps.applied) + " 装配" : ""}</span></div>
-      <div class="card lessons">${steps.map(([id, v]) => `<div class="ls"><span class="pill gold">改步骤</span><div class="ls-m"><b>${esc((pb.steps.find(x => x.id === id) || {}).name || id)}</b>：${esc(v.note)}</div></div>`).join("")}
-        ${ls.map(x => `<div class="ls"><span class="pill gold">我的</span><div class="ls-m"><div data-notr>${esc(x.text)}</div><div class="ls-t">${(x.tags || []).map(t => `<span class="chip-s">${esc(t)}</span>`).join("")}</div></div></div>`).join("")}</div>`;
-  }
-  document.addEventListener("input", e => { const n = e.target.closest("[data-wznote]"); if (n) wz.steps[n.dataset.wznote].note = n.value; });
-  document.addEventListener("change", e => {
-    const l = e.target.closest("[data-wzlesson]"), pp = e.target.closest("[data-wzp]"), a = e.target.closest("[data-wza]");
-    if (l) wz.lessons[l.dataset.wzlesson] = l.checked; if (pp) wz.personal[pp.dataset.wzp] = pp.checked; if (a) wz.assign[a.dataset.wza] = a.checked;
-  });
-  document.addEventListener("click", async e => {
-    if (route.page !== "playbook") return;
-    const redo = () => { painted.pb = painted.pbact = null; pPlaybook(); };
-    if (e.target.closest("[data-fit]")) { const r = await api("/api/playbook/fit", {}); if (r) fitStarted(r); return redo(); }
-    const ws = e.target.closest("[data-wzstep]"); if (ws) { wz.steps[ws.dataset.wzstep].decision = ws.dataset.v; return redo(); }
-    if (e.target.closest("[data-wzall]")) { wz.showAll = !wz.showAll; return redo(); }
-    if (e.target.closest("[data-wzdrop]")) { Object.assign(wz, { steps: {}, lessons: {}, personal: {}, assign: {} }); await api("/api/playbook/apply", { drop: true }); return redo(); }
-    if (e.target.closest("[data-wzok]")) {
-      const pb = await api("/api/playbook"); const p = pb.proposal;
-      const body = { steps: wz.steps, lessons: wz.lessons, personal: (p.personal || []).filter((x, i) => wz.personal[i]), assign: (p.assign || []).filter((x, i) => wz.assign[i]) };
-      const r = await api("/api/playbook/apply", body);
-      if (r) { toast(`装配好了：改了 ${r.adapt} 步，加了 ${r.personal} 条你的习惯`, "check"); Object.assign(wz, { steps: {}, lessons: {}, personal: {}, assign: {} }); }
-      return redo();
-    }
-  });
-  document.addEventListener("click", async e => {
-    if (route.page !== "playbook") return;
-    const on = e.target.closest("[data-pbon]"), ss = e.target.closest("[data-stepsw]"), ls = e.target.closest("[data-lsw]"), lf = e.target.closest("[data-lf]"), st = e.target.closest("[data-step]");
-    const redo = () => { painted.pb = null; pPlaybook(); };
-    if (on) { await api("/api/playbook/equip", { enabled: on.dataset.pbon === "1" }); toast(on.dataset.pbon === "1" ? "这个项目用经验包" : "这个项目不用经验包，按项目文件夹里的文档干活；要分享时再导出", "skills"); painted.pbact = null; return redo(); }
-    if (ss) { e.stopPropagation(); await api("/api/playbook/equip", { step: ss.dataset.stepsw, on: !ss.classList.contains("on") }); return redo(); }
-    if (ls) { await api("/api/playbook/equip", { lesson: ls.dataset.lsw, on: !ls.classList.contains("on") }); return redo(); }
-    if (lf) { ui_pb.filter = lf.dataset.lf; return redo(); }
-    const tb = e.target.closest("[data-pbtab]"), nd = e.target.closest("[data-mapstep]");
-    if (tb) { ui_pb.tab = tb.dataset.pbtab; return redo(); }
-    if (nd) { ui_pb.tab = "flow"; ui_pb.open = nd.dataset.mapstep; await redo(); $(`.fstep[data-step="${CSS.escape(nd.dataset.mapstep)}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" }); return; }
-    if (st) { ui_pb.open = ui_pb.open === st.dataset.step ? null : st.dataset.step; return redo(); }
-  });
-  document.addEventListener("click", async e => {
-    if (route.page !== "playbook") return;
-    const ex = e.target.closest("[data-pbexport]"), im = e.target.closest("[data-pbimport]"), pr = e.target.closest("[data-prop]"), ar = e.target.closest("[data-lsar]");
-    const rf = e.target.closest("[data-pbrefresh]"), ad = e.target.closest("[data-pbadopt]"), mg = e.target.closest("[data-pbmerge]");
-    if (mg) { e.stopPropagation(); const r = await api("/api/playbook/merge", {}); if (r) { if (r.mode === "chat") fitStarted({ ...r, merge: true }); else toast(`交给主位 ${A(r.lead).name} 对比本地文档，建议好了会回复你`, "skills"); } return; }
-    if (rf) { e.stopPropagation(); const r = await api("/api/playbook/draft", {}); if (r) { if (r.mode === "chat") fitStarted({ ...r, refresh: true }); else toast(`交给主位 ${A(r.lead).name} 按文档整理，好了这里会提示`, "skills"); } return; }
-    if (ad) { e.stopPropagation(); if (await askBox("换成新版？", "旧版会整个改名留档，不会删", "换成新版") && await api("/api/playbook/adopt-draft", {})) { toast("换好了，可以导出分享了", "check"); painted.pb = painted.pbact = null; pPlaybook(); } return; }
-    if (!ex && !im && !pr && !ar && !e.target.closest("[data-pbmig], [data-pbmighide]")) return;
-    e.stopPropagation();
-    const redo = () => { painted.pb = painted.pbact = null; pPlaybook(); };
-    if (ex) { const r = await api("/api/playbook/export", { hide_names: true }); if (r) { const R = r.report || {}, rep = Object.entries(R).filter(([k]) => !["带上的脚本", "记下的依赖"].includes(k)).map(([k, v]) => `${k} ${v} 处`).join("、"); toast(`导出好了，已在${((S.platform || {}).files) || "访达"}里选中${rep ? "；去掉了 " + rep : ""}${R["记下的依赖"] ? `；记下了 ${R["记下的依赖"]} 样要用到的东西${R["带上的脚本"] ? `，带上 ${R["带上的脚本"]} 个脚本` : ""}，别人导入时会自动检查` : ""}`, "check"); } return; }
-    if (im) {
-      const inp = document.createElement("input"); inp.type = "file"; inp.accept = ".zip,.agentpack";
-      inp.onchange = () => inp.files[0] && importPack(inp.files[0]);
-      inp.click(); return;
-    }
-    if (e.target.closest("[data-pbmig]")) { const r = await api("/api/playbook/migrate", {}); if (r) toast("重新检查好了", "check"); return redo(); }
-    const mh = e.target.closest("[data-pbmighide]"); if (mh) { ui_pb.migHide = mh.dataset.pbmighide; return redo(); }
-    if (pr) { const r = await api("/api/playbook/lesson", { pid: pr.dataset.prop, adopt: pr.dataset.v === "1" }); if (r) toast(pr.dataset.v === "1" ? `采纳了，编号 ${r.id}` : "不要了", "skills"); return redo(); }
-    if (ar) { if (await askBox("归档这条经验？", "以后派活不再带上它；文件里挪到归档，不删", "归档") && await api("/api/playbook/archive", { id: ar.dataset.lsar })) toast("归档了", "skills"); return redo(); }
-  }, true);
   document.addEventListener("mousedown", e => {
     const p = $("#pop"); if (!p || p.contains(e.target) || e.target.closest("#proj, #sw-proj")) return;
     if (p.dataset.agent) ui.qcClosed = { id: p.dataset.agent, t: Date.now() };
@@ -1732,12 +1405,12 @@
 
   // ---------- 首次装配：识别本机 agent → 评估 → 一键装配 ----------
   async function setupWizard() {
-    $("#layer").innerHTML = `<div class="sheet-bg" id="sheet-bg"><div class="modal setupw"><div class="sw-load"><div class="big">🔍</div><b>正在看这台电脑上装了哪些 agent…</b><span class="small muted">顺便看看它们能用哪些模型</span></div></div></div>`;
+    $("#layer").innerHTML = `<div class="sheet-bg" id="sheet-bg"><div class="modal setupw"><div class="sw-load"><div class="big">${icon("search")}</div><b>正在看这台电脑上装了哪些 agent…</b><span class="small muted">顺便看看它们能用哪些模型</span></div></div></div>`;
     const r = await api("/api/setup"); if (!r) { $("#layer").innerHTML = ""; return; }
     const st = { step: 1 };
     const office = r.agents.filter(a => a.office), rest = r.agents.filter(a => !a.office);
     const chips = xs => xs.map(x => `<span class="chip-s">${esc(x)}</span>`).join("");
-    const card = a => `<div class="sw-a ${a.lead ? "lead" : ""}">${avatar(A(a.id), 40)}<div class="sw-m"><b>${a.lead ? "👑 " : ""}${esc(a.name)}${a.lead ? `<em>主位 · 负责统筹</em>` : ""}</b>
+    const card = a => `<div class="sw-a ${a.lead ? "lead" : ""}">${avatar(A(a.id), 40)}<div class="sw-m"><b>${esc(a.name)}${a.lead ? `<em>主位 · 负责统筹</em>` : ""}</b>
         <div class="sw-j">${a.main.length ? chips(a.main) : `<span class="small muted">${a.web ? "网页版，需要你传话" : "待命，需要时再派"}</span>`}</div>
         ${a.models.length ? `<div class="sw-md">${a.models.slice(0, 3).map(m => `<span>${esc(m.name)}${m.tags.length ? `<i>${esc(m.tags.join("·"))}</i>` : ""}</span>`).join("")}</div>` : ""}</div></div>`;
     const draw = () => {
@@ -1789,22 +1462,21 @@
 
   document.addEventListener("click", e => { const b = e.target.closest("[data-connect-lead]"); if (b && !e.target.closest("#tour")) { e.preventDefault(); connectLead(b); } });
   // ---------- 新手引导：聚光灯一步步讲 ----------
-  // 9 步：先讲清楚是什么，再把主位接上、派出第一单（这一段也能从「怎么派活」单独打开），最后认识聊天室、办公室、账单和悬浮窗
+  // 9 步：先讲清楚是什么，再把主位接上、派出第一单（这一段也能从「怎么派活」单独打开），最后认识排班、账单和悬浮窗
   const TOUR = [
-    { t: "欢迎来到 agentbus", d: "你电脑上的 AI 们（Claude、GPT、OpenCode、Gemini……）在这里组成一个团队：你只跟一位「主位」说话，它把活分给其他队员同时去做，做完自动叫醒它汇报。每一单谁做的、花了多少额度和钱，都记得清清楚楚。" },
-    { lead: true, sel: "#lead", t: "① 把 agentbus 接进主位", connect: true,
+    { t: "欢迎来到 agentbus", d: "你电脑上的 AI 们（GPT、OpenCode、反重力等）在这里组成一个团队：你只跟一位「主位」说话，它把活分给其他队员同时去做，按进度汇报。每一单谁做的、花了多少额度和钱，都记得清清楚楚。" },
+    { lead: true, t: "① 把 agentbus 接进主位", connect: true,
       d: () => `主位就是你平时聊天用的那个 agent（现在是 ${tl().lead}）。点下面的按钮接上，以后每开一个新对话，悬浮窗会问你这个窗口要不要接入。接上后先让它看一眼办公室：`,
       ex: () => ["看看 agentbus 办公室，现在谁在岗、额度还剩多少"] },
-    { lead: true, sel: "#lead", t: "② 用平常的话派活", d: "点名派给某位队员，或者只说要干什么、让 agentbus 按职能挑人；一句话交代几件事，几位队员会同时开工。派出去之后主位不用干等，做完会被自动叫醒。",
+    { lead: true, t: "② 用平常的话派活", d: "点名派给某位队员，或者只说要干什么、让 agentbus 按职能挑人；一句话交代几件事，几位队员会同时开工。派出去之后主位不用干等，做完会被自动叫醒。",
       ex: () => [`让 ${tl().t[0]} 写一份产品介绍，存到项目文件夹`, `同时安排：${tl().t[0]} 写文案，${tl().t[1]} 做配图，${tl().t[2]} 整理资料，做完一起告诉我`],
       cmd: () => `agentbus ask ${tl().ids[0]} "写一份产品介绍" --tag 文案策划` },
-    { lead: true, sel: "#run", t: "③ 看进度和结果", d: "派出去的活实时出现在这里：谁在干、干了多久、花了多少。卡住太久的会被自动停掉重试；做完主位会告诉你结果和文件放在哪。",
+    { lead: true, sel: '.nav[data-page="log"]', t: "③ 看进度和结果", d: "正在跑的看悬浮窗；每一单的来龙去脉都在「记录」里：谁在干、干了多久、花了多少。卡住太久的会被自动停掉重试；做完主位会告诉你结果和文件放在哪。",
       ex: () => ["刚才派的活做完了吗？", "这一批一共花了多少额度和钱？"] },
-    { sel: '.nav[data-page="chat"]', t: "聊天室", d: "不经过主位也能直接派活：在频道里 @ 队员，他就开工，回复发回群里；回复里再 @ 别人就接力下去。频道切成「群聊」模式，几位队员会轮流讨论同一个话题。" },
-    { sel: "#scene", t: "办公室", d: "每位主位有自己的一间办公室和一套上阵阵容。把休息室的队员拖上工位就是上阵；在「队员」页给他们装职能、选模型、开分身。" },
+    { sel: "#scene", t: "排班", d: "每位主位有自己的一间办公室和一套上阵阵容。把休息室的队员拖上工位就是上阵；在「队员」页给他们装职能、选模型、开分身。" },
     { sel: "#lounge", t: "招募更多队员", d: "休息室最后的「招募」能一键安装新的命令行 agent，或者接入官方 / 中转的 API key，API 队员也能读写项目文件。" },
-    { sel: '.nav[data-page="report"]', t: "战报", d: "按项目和批次算账：订阅额度（比如 GPT 的 5 小时 / 每周）用了多少、按量付费花了多少钱。额度用完会拦住，不会悄悄去扣付费 credits。" },
-    { t: "悬浮窗", d: "屏幕边上的小胶囊就是悬浮窗：开工和做完时自己弹出来，点开看队员和进度。鼠标移上去旁边会出现「专注模式」，开了就只安静地收着。好了，去主位那里派第一单吧！" },
+    { sel: '.nav[data-page="report"]', t: "消耗", d: "按时间、项目和批次算账：订阅额度（比如 GPT 的 5 小时 / 每周）用了多少、按量付费花了多少钱。额度用完会拦住，不会悄悄去扣付费 credits。" },
+    { t: "悬浮窗", d: "屏幕边上的小胶囊就是悬浮窗：开工和做完时自己弹出来，点开看队员和进度。鼠标移上去，左边看注意力，右边开专注模式。好了，去主位那里派第一单吧！" },
   ];
   // 示例里用这台电脑上真实的阵容：主位 + 上阵的队员（没有就用“队员 A/B/C”）
   const tl = () => {
@@ -1824,8 +1496,8 @@
   const tourFrom = TOUR.findIndex(x => x.lead), tourTo = TOUR.length - 1 - [...TOUR].reverse().findIndex(x => x.lead);
   function tourStart(only) { // only = "lead"：只看“在主位里怎么派活”这一章
     closePop(); $("#layer").innerHTML = "";
-    if (route.page !== "base") location.hash = "#base";
-    tourOnly = only === "lead"; tourI = tourOnly ? tourFrom : 0; setTimeout(tourDraw, route.page === "base" ? 0 : 500);
+    if (route.page !== "rota") location.hash = "#rota";
+    tourOnly = only === "lead"; tourI = tourOnly ? tourFrom : 0; setTimeout(tourDraw, route.page === "rota" ? 0 : 500);
   }
   function tourEnd() {
     const only = tourOnly; tourI = -1; tourOnly = false; $("#tour") && $("#tour").remove();
@@ -1835,7 +1507,8 @@
     if (tourI < 0) return;
     const st = TOUR[tourI], el = st.sel && $(st.sel);
     let box = $("#tour"); if (!box) { box = document.createElement("div"); box.id = "tour"; document.body.appendChild(box); }
-    if (el) el.scrollIntoView({ block: "nearest" });
+    const fold = el && el.closest("details"); if (fold) fold.open = true; // 收起来的区块先展开，才圈得到
+    if (el) el.scrollIntoView({ block: "nearest", behavior: "instant" });
     const r = el ? el.getBoundingClientRect() : null, pad = 6;
     const last = tourI === (tourOnly ? tourTo : TOUR.length - 1);
     box.innerHTML = `<div class="tour-hit"></div>${r ? `<div class="tour-spot" style="left:${r.left - pad}px;top:${r.top - pad}px;width:${r.width + pad * 2}px;height:${r.height + pad * 2}px"></div>`
@@ -1877,7 +1550,23 @@
   addEventListener("resize", () => tourI >= 0 && tourDraw());
 
   // ---------- 设置 ----------
-  function applyTheme(t) { if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme; }
+  // 外观：默认跟悬浮窗同一种材质；清透只给悬浮窗，满屏是字的窗口改用石墨。在设置里固定成浅色或深色就不跟
+  let skin = "";
+  async function applySkin(st) {
+    const fixed = ["light", "dark"].includes(st.theme), kind = fixed ? "" : st.hud.material === "clear" ? "graphite" : st.hud.material || "graphite", key = fixed ? st.theme : kind;
+    if (skin === key) return;
+    skin = key;
+    document.documentElement.dataset.theme = fixed ? st.theme : "dark";
+    const T = window.__TAURI__, ok = T?.core ? await T.core.invoke("main_material", { kind: kind || st.theme }).catch(() => null) : null;
+    if (skin !== key) return;
+    document.body.classList.toggle("in-app", ok !== null && /Mac/.test(navigator.platform)); // 新版应用：没有标题栏，红绿灯浮在左栏上
+    if (kind) document.body.dataset.material = kind; else delete document.body.dataset.material;
+    document.body.dataset.native = !T ? "web" : ok ? "yes" : "no";
+  }
+  // 没有标题栏了：抓住顶上或左栏的空白处就能拖窗口，双击放大
+  const grab = e => document.body.classList.contains("in-app") && (e.clientY < 56 || e.target.closest(".rail")) && !e.target.closest("button, a, input, select, textarea, label, [role=button], [data-drag], #tour, #layer") && window.__TAURI__.window?.getCurrentWindow();
+  document.addEventListener("mousedown", e => { if (e.button === 0 && e.detail === 1) { const w = grab(e); if (w) w.startDragging().catch(() => {}); } });
+  document.addEventListener("dblclick", e => { const w = grab(e); if (w) w.toggleMaximize().catch(() => {}); });
   let projInfo = null;
   // 接入：每家 agent 怎么让 agentbus 发现新对话、接入后怎么把握手送进那个窗口。三层：一键装钩子 → 手动配置 → 复制接入口令
   async function loadConnect() {
@@ -1948,12 +1637,6 @@
       loadConnect();
     }
   });
-  const SET_TABS = [["wallet", "供应商"], ["connect", "接入"], ["chat", "聊天室"], ["sched", "调度"], ["hud", "悬浮窗"], ["general", "通用"], ["about", "关于"]]; // 项目不用手动管了（跟着窗口所在文件夹走）
-  document.addEventListener("click", e => {
-    const b = e.target.closest("[data-settab]"); if (!b) return;
-    ui.setTab = b.dataset.settab; try { localStorage.setItem("setTab", ui.setTab); } catch {}
-    painted.setnav = null; pSettings(); window.scrollTo(0, 0);
-  });
   // ---------- 供应商（API 账户）----------
   async function walletData(fresh) { if (fresh || !ui.wallet) ui.wallet = await api("/api/wallet"); return ui.wallet || { accounts: [], found: [], presets: {} }; }
   function walletHTML(w) {
@@ -1968,7 +1651,7 @@
       ${rows || `<div class="row"><div class="lbl"><b>还没有账户</b><span>关联本机已有的 key，或者填一个新的，就能招募 API 队员</span></div></div>`}
       ${found.length ? `<div class="row col"><div class="lbl"><b>本机发现 ${found.length} 个 key</b><span>关联 = 用的时候去原处读，不复制、不显示</span></div>
         <div class="found">${found.map(f => `<button class="fk" data-wlink="${esc(f.fp)}"><b>${esc(f.name)}</b><span>${esc(f.from)}${f.also ? " · " + esc(f.also.join("、")) : ""}${f.models ? " · " + f.models + " 个模型" : ""}</span><em>${icon("plus")}关联</em></button>`).join("")}</div></div>` : ""}
-      <div class="row-end"><button class="btn sm primary" data-apiwiz>🔌 接入 API</button></div></div>`;
+      <div class="row-end"><button class="btn sm primary" data-apiwiz>${icon("plug")}接入 API</button></div></div>`;
   }
   async function paintWallet(fresh) {
     const g = $("#wallet-g"); if (!g) return;
@@ -1990,12 +1673,8 @@
   });
 
   async function pSettings() {
-    shell(`<div class="head"><div><h1>设置</h1><p>改完立即生效，悬浮窗、应用窗口和右侧浏览器同步。</p></div></div><div class="withnav"><nav class="sidenav" id="set-nav"></nav><div class="set" id="set"></div></div>`);
-    // 分栏：一次只看一组，记住上次看的是哪组
-    if (route.id && SET_TABS.some(x => x[0] === route.id)) ui.setTab = route.id; // 悬浮窗点「手动配置」直接跳到 #settings/connect
-    ui.setTab ??= (() => { try { const t = localStorage.getItem("setTab"); return SET_TABS.some(x => x[0] === t) ? t : "wallet"; } catch { return "wallet"; } })();
-    part("setnav", $("#set-nav"), SET_TABS.map(([k, t]) => `<button class="${ui.setTab === k ? "on" : ""}" data-settab="${k}">${t}</button>`).join(""));
-    $("#set").dataset.tab = ui.setTab;
+    shell(`<div class="head"><div><h1>设置</h1><p>改完立即生效，悬浮窗、应用窗口和右侧浏览器同步。</p></div></div><div class="set" id="set"></div>`);
+    $("#set").dataset.tab = setTab();
     const st = S.settings, h = st.hud;
     const sw = (k, on) => `<button class="sw ${on ? "on" : ""}" data-sw="${k}" role="switch" aria-checked="${on}"></button>`;
     const segm = (k, val, opts) => `<div class="seg">${opts.map(([v, t]) => `<button class="${String(val) === String(v) ? "on" : ""}" data-seg="${k}" data-v="${v}">${t}</button>`).join("")}</div>`;
@@ -2025,34 +1704,34 @@
       </div></div>
       <div class="group" data-g="sched"><h2>调度</h2><div class="card">
         <div class="row"><div class="lbl"><b>屏幕锁</b><span>录屏、操控电脑的活一次只放一个，其余排队${(S.scheduler || {}).screen && S.scheduler.screen.length ? " · 现在 " + esc(S.scheduler.screen.join("、")) + " 在用" : ""}</span></div>${sw("sched.screen_lock", (S.scheduler || {}).screen_lock !== false)}</div>
-        ${[["codex", "GPT 额度"], ["deepseek", "DeepSeek 账户"], ["claude", "Claude 额度"]].map(([b, t]) => { const sc = S.scheduler || { limits: {}, used: {} }; return `<div class="row"><div class="lbl"><b>${t}同时最多</b><span>超过就排队${sc.used && sc.used[b] ? ` · 现在 ${sc.used[b]} 个在跑` : ""}</span></div>
-          <div class="stepper"><button data-slim="${b}" data-d="-1">−</button><b>${sc.limits[b] || "—"}</b><button data-slim="${b}" data-d="1">+</button></div></div>`; }).join("")}
+        ${[["codex", "GPT 额度"], ["deepseek", "DeepSeek 账户"], ["antigravity", "反重力额度"]].map(([b, t]) => { const sc = S.scheduler || { limits: {}, used: {} }; return `<div class="row"><div class="lbl"><b>${t}同时最多</b><span>超过就排队${sc.used && sc.used[b] ? ` · 现在 ${sc.used[b]} 个在跑` : ""}</span></div>
+          <div class="stepper"><button data-slim="${b}" data-d="-1">−</button><b>${sc.limits?.[b] || "—"}</b><button data-slim="${b}" data-d="1">+</button></div></div>`; }).join("")}
         <div class="row"><div class="lbl"><b>API 账户</b><span>每个账户的上限在上面供应商里调</span></div></div>
       </div></div>
       <div class="group" data-g="hud"><h2>悬浮窗</h2><div class="card">
         <div class="row"><div class="lbl"><b>显示悬浮窗</b><span>挂在屏幕边上，随时看到谁在干活、额度还剩多少</span></div>${sw("hud.enabled", h.enabled)}</div>
         <div class="row"><div class="lbl"><b>位置</b><span>也可以直接拖着胶囊放到屏幕任意位置，靠近边缘会自动吸附</span></div>
           <div class="dock-pick">${[["top", "顶部"], ["bottom", "底部"], ["right", "右侧"], ["left", "左侧"], ["float", "悬浮"]].map(([v, t]) => `<button class="dock-opt ${h.dock === v ? "on" : ""}" data-seg="hud.dock" data-v="${v}"><span class="mini-screen"><i class="${v}"></i></span>${t}</button>`).join("")}</div></div>
-        <div class="row"><div class="lbl"><b>显示方式</b><span>头像：黑色简洁；场景：全身 Q 版 + 办公室背景</span></div>${segm("hud.view", h.view, [["avatar", "头像"], ["scene", "场景"]])}</div>
-        <div class="row"><div class="lbl"><b>专注模式</b><span>悬浮窗只保持折叠，不自动展开、点了也不展开；鼠标移上去（或点一下）右边弹出一张小卡片看进度</span></div>${sw("hud.focus", h.focus)}</div>
+        <div class="row"><div class="lbl"><b>显示方式</b><span>头像最省地方；只留小人是全身站在桌面上，没有条形</span></div>${segm("hud.view", h.view === "scene" ? "scene" : "avatar", [["avatar", "头像"], ["scene", "只留小人"]])}</div>
+        <div class="row"><div class="lbl"><b>材质</b><span>液态玻璃、清透、磨砂会透出后面的桌面；石墨和纯黑不透，看字最清楚</span></div>${segm("hud.material", h.material || "graphite", [["glass", "液态玻璃"], ["clear", "清透"], ["frost", "磨砂"], ["graphite", "石墨"], ["ink", "纯黑"]])}</div>
+        <div class="row"><div class="lbl"><b>专注模式</b><span>关闭普通进度弹窗。仍可手动打开工作台，连续请求错误会立即提醒</span></div>${sw("hud.focus", h.focus)}</div>
         <div class="row"><div class="lbl"><b>派活时自动弹出</b><span>有任务开始或完成时，悬浮窗自己展开到最上层（专注模式下不弹）</span></div>${sw("hud.autopop", h.autopop)}</div>
         <div class="row"><div class="lbl"><b>弹出停留</b><span>自动展开后多久收起</span></div>${segm("hud.stay", h.stay, [[4, "4 秒"], [6, "6 秒"], [10, "10 秒"], [0, "不收起"]])}</div>
         <div class="row"><div class="lbl"><b>空闲时缩成小球</b><span>没人干活多久后，只留一个小圆头像</span></div>${segm("hud.ball_min", h.ball_min ?? 3, [[3, "3 分钟"], [10, "10 分钟"], [0, "不缩"]])}</div>
         <div class="row"><div class="lbl"><b>空闲时自动隐藏</b><span>有活开工会自己出来；也可以从菜单栏图标里打开</span></div>${segm("hud.hide_min", h.hide_min ?? 20, [[20, "20 分钟"], [60, "1 小时"], [0, "不隐藏"]])}</div>
         <div class="row"><div class="lbl"><b>完成提醒</b><span>任务完成时弹出完成卡片</span></div>${sw("hud.notify_done", h.notify_done)}</div>
+        <div class="row"><div class="lbl"><b>记忆提问</b><span>队员想让你记住一条时弹窗问你，15 秒不理会自己收起</span></div>${sw("hud.ask_pop", h.ask_pop !== false)}</div>
       </div></div>
       <div class="group" data-g="general"><h2>通用</h2><div class="card">
         <div class="row"><div class="lbl"><b>自动装配</b><span>重新看一遍这台电脑上的 agent，按能力分好职能、排好阵容</span></div><button class="btn sm" data-setup>重新评估</button></div>
         <div class="row"><div class="lbl"><b>开机自动打开</b><span>开机登录后自动启动 agentbus</span></div>${sw("login", st.login)}</div>
-        <div class="row"><div class="lbl"><b>外观</b></div>${segm("theme", st.theme, [["system", "跟随系统"], ["light", "浅色"], ["dark", "深色"]])}</div>
+        <div class="row"><div class="lbl"><b>主窗口外观</b><span>跟随悬浮窗时用同一种材质；清透太透，字会看不清，这个窗口改用石墨</span></div>${segm("theme", ["light", "dark"].includes(st.theme) ? st.theme : "system", [["system", "跟随悬浮窗"], ["light", "浅色"], ["dark", "深色"]])}</div>
         <div class="row"><div class="lbl"><b>语言</b><span>默认跟随系统：中文系统显示中文，其他显示英文</span></div><div>${segm("lang", st.lang || "system", [["system", "跟随系统"], ["en", "English"], ["zh", "<span data-notr>中文</span>"]])}</div></div>
       </div></div>
-      <div class="group" data-g="general"><h2>接入的 agent</h2><div class="card">
-        ${S.agents.map(a => `<a class="row link" href="#hero/${encodeURIComponent(a.id)}">${avatar(a, 34)}<div class="lbl"><b>${esc(a.name)}</b><span>${esc(a.desc || "")}</span></div><span class="pill ${a.installed ? "hp" : ""}">${a.installed ? "已接入" : "未安装"}</span></a>`).join("")}
-      </div></div>
       <div class="group" data-g="about"><h2>关于</h2><div class="card">
+        ${S.update?.available ? `<div class="row"><div class="lbl"><b>有新版本 ${esc(S.update.latest)}</b><span>${esc(String(S.update.notes || S.update.name || "").split("\n").filter(Boolean)[0] || "")}</span></div><button class="btn sm primary" data-updgo="${esc(S.update.url || "")}">去下载</button></div>` : ""}
         <div class="row"><div class="lbl"><b>agentbus ${esc(st.version || "")}</b><span>本地服务 <span class="code-inline">http://127.0.0.1:8790</span> · 数据在 <span class="code-inline">~/.agentbus</span></span></div></div>
-        <div class="row"><div class="lbl"><b>检查更新</b><span>从 GitHub 的发布页（Releases）看有没有新版本，每 6 小时自动查一次；有新版本会在基地顶上提示</span></div><button class="btn sm" data-updcheck>现在检查</button></div>
+        <div class="row"><div class="lbl"><b>检查更新</b><span>从 GitHub 的发布页（Releases）看有没有新版本，每 6 小时自动查一次；有新版本时设置图标上会亮一个点</span></div><button class="btn sm" data-updcheck>现在检查</button></div>
         <div class="row"><div class="lbl"><b>GitHub 仓库</b><span>owner/name，比如 someone/agentbus</span></div><input class="inp sm" style="width:220px" data-updrepo value="${esc(st.update_repo || "")}" placeholder="owner/name"></div>
         <div class="row col" id="upd-res" hidden></div>
         <div class="row"><div class="lbl"><b>新手引导</b><span>一步步看每个地方是干什么的</span></div><button class="btn sm" data-tour>重新看一遍</button></div>
@@ -2079,7 +1758,7 @@
     const set = async (k, v) => {
       const body = k.startsWith("hud.") ? { hud: { [k.slice(4)]: v } } : { [k]: v };
       if (k.startsWith("hud.")) S.settings.hud[k.slice(4)] = v; else S.settings[k] = v;
-      if (k === "theme") applyTheme(v);
+      if (k === "theme" || k === "hud.material") applySkin(S.settings);
       painted.set = null; pSettings();
       if (await api("/api/settings", body)) { toast("已保存", "settings"); if (k === "lang") I18N.sync(v); }
     };
@@ -2090,6 +1769,6 @@
     if (g) { const v = g.dataset.v; return set(g.dataset.seg, /^\d+$/.test(v) ? Number(v) : v); }
   });
 
-  fetch("/api/catalog").then(r => r.json()).then(c => { CAT = c; c.categories.forEach(x => (catName[x.id] = x.name)); painted = { __shell: painted.__shell }; S && paint(); });
+  fetch("/api/catalog").then(r => r.json()).then(c => { if(!Array.isArray(c?.categories))return; CAT = c; c.categories.forEach(x => (catName[x.id] = x.name)); painted = { __shell: painted.__shell }; S && paint(); });
   connect();
 })();

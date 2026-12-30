@@ -33,11 +33,13 @@ if (/Windows/i.test(navigator.userAgent)) document.documentElement.classList.add
         if (m) { out = p.t.replace(/\{(\d+)\}/g, (_, i) => tr(m[+i + 1] || "")); break; }
       }
     }
+    const edge = out == null && core.match(/^(· ?)?(.*?)( ?·)?$/); // 首尾挂着分隔点的半句：点留着，中间照常译
+    if (edge && edge[2] && (edge[1] || edge[3])) out = (edge[1] || "") + tr(edge[2]) + (edge[3] || "");
     if (out == null && /( · |，|；|：|、)/.test(core)) { // 整句没有：按分隔符拆开分别译（比如「{名字} · 工作中」）
       const parts = core.split(/( · |，|；|：|、)/);
       const sep = { "，": ", ", "；": "; ", "：": ": ", "、": ", " };
       const got = parts.map((p, i) => i % 2 ? (sep[p] || p) : tr(p));
-      if (got.some((p, i) => i % 2 === 0 && p !== parts[i])) out = got.join("");
+      if (got.some((p, i) => i % 2 === 0 && p !== parts[i]) || !CJK.test(got.join(""))) out = got.join("");
     }
     if (out == null) { missing.add(core); out = core; }
     const r = lead + out + tail;
@@ -88,6 +90,8 @@ if (/Windows/i.test(navigator.userAgent)) document.documentElement.classList.add
     team: '<circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><circle cx="17" cy="9" r="2.4"/><path d="M15.5 14.2c2.3.2 4 1.8 4.5 4.8"/>',
     skills: '<path d="M12 3.5l2.3 4.9 5.2.6-3.9 3.6 1.1 5.2L12 15.2l-4.7 2.6 1.1-5.2L4.5 9l5.2-.6z"/>',
     quests: '<path d="M6 4h10a2 2 0 0 1 2 2v13l-3-2-3 2-3-2-3 2V6"/><path d="M9 8.5h6M9 12h4"/>',
+    look: '<circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 0 0 17z" fill="currentColor" stroke="none"/>',
+    capsule: '<path d="M4 12v.1M8 8v8M12 4v16M16 7v10M20 10v4" stroke-width="2.6"/>',
     report: '<path d="M7 4h10v3a5 5 0 0 1-10 0z"/><path d="M7 5.5H4.5a2.5 2.5 0 0 0 3 3.6M17 5.5h2.5a2.5 2.5 0 0 1-3 3.6"/><path d="M12 12v4M8.5 20h7M9.5 16h5v4h-5z"/>',
     settings: '<circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M4.2 7.5l2 1.2M17.8 15.3l2 1.2M4.2 16.5l2-1.2M17.8 8.7l2-1.2"/><circle cx="12" cy="12" r="7.2"/>',
     coin: '<ellipse cx="12" cy="12" rx="8" ry="8"/><path d="M12 7.5v9M9.5 9.5c0-1 1-1.7 2.5-1.7s2.5.7 2.5 1.6c0 2.4-5 1.3-5 3.8 0 1 1.1 1.7 2.5 1.7s2.5-.7 2.5-1.7"/>',
@@ -95,6 +99,12 @@ if (/Windows/i.test(navigator.userAgent)) document.documentElement.classList.add
     clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>',
     check: '<path d="M5 12.5l4.2 4.2L19 7"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
+    spend: '<path d="M4.5 20h15"/><path d="M7 16.5v-4M12 16.5V5M17 16.5V9"/>',
+    send: '<path d="M12 19V5.5M6 11.5l6-6 6 6" stroke-width="2.4"/>',
+    pause: '<path d="M9 6.5v11M15 6.5v11" stroke-width="2.6"/>',
+    halt: '<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor"/>',
+    term: '<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M7 9.5l3 2.5-3 2.5M12.5 15H16"/>',
+    swap: '<path d="M4 8.5h14M14.5 5l3.5 3.5-3.5 3.5M20 15.5H6M9.5 12 6 15.5 9.5 19"/>',
     chev: '<path d="M9 6l6 6-6 6"/>',
     down: '<path d="M6 9l6 6 6-6"/>',
     close: '<path d="M6 6l12 12M18 6 6 18"/>',
@@ -107,6 +117,9 @@ if (/Windows/i.test(navigator.userAgent)) document.documentElement.classList.add
     sub: '<circle cx="12" cy="12" r="6.5"/>',
     collapse: '<path d="M7 14l5-5 5 5"/>',
     pin: '<path d="M9 4h6l-1 5 3 3v1H7v-1l3-3z"/><path d="M12 13v7"/>',
+    plug: '<path d="M9 3v5M15 3v5"/><path d="M6.5 8h11v3a5.5 5.5 0 0 1-11 0z"/><path d="M12 16.5V21"/>',
+    lock: '<rect x="5" y="10.5" width="14" height="9.5" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>',
+    crown: '<path d="M4 8l3.8 3.2L12 5l4.2 6.2L20 8l-1.6 10H5.6z"/>',
     folder: '<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
     gift: '<rect x="4" y="9" width="16" height="11" rx="2"/><path d="M12 9v11M4 13h16M12 9c-2-4-6-3.5-5-1s5 1 5 1 3.5 1.5 5-1-3-3-5 1"/>',
   };
@@ -131,9 +144,13 @@ if (/Windows/i.test(navigator.userAgent)) document.documentElement.classList.add
   // API 队员：通用形象 + 厂商标识。大头像把图标放在耳机的空白圆牌上，小头像放右下角
   const brandMark = (a, cls, base = "") => a.brand ? `<img class="${cls}" src="${base}${esc(a.brand)}" alt="" draggable="false">`
     : `<i class="${cls} lt" style="--c:${esc(a.color)}">${esc((a.provider_name || a.name || "A").slice(0, 1))}</i>`;
+  // 两套新角色带独立的休息头像。其他队员、API 图标与工作状态标记沿用原逻辑。
+  const avatarImage = a => a.state === "break" && !a.api
+    ? a.avatar.replace(/^(assets\/avatars\/v2-(?:deepseek|opencode))\.png$/, "$1-break.png")
+    : a.avatar;
   const avatar = (a, size = 40, base = "") => a.avatar
-    ? `<span class="av ${a.api ? "api-av" : ""}" style="--s:${size}px;--c:${esc(a.color)}"><img src="${base}${esc(a.avatar)}" alt="" draggable="false">${a.api ? brandMark(a, size >= 52 ? "bd-disc" : "bd-corner", base) : ""}</span>`
-    : a.api ? `<span class="av letter" style="--s:${size}px;--c:${esc(a.color)}"><b>${esc((a.provider_name || a.name || "A").slice(0, 1))}</b></span>`
+    ? `<span class="av ${a.api ? "api-av" : ""}" style="--s:${size}px;--c:${esc(a.color)}"><img src="${base}${esc(avatarImage(a))}" alt="" draggable="false">${a.api ? brandMark(a, size >= 52 ? "bd-disc" : "bd-corner", base) : ""}</span>`
+    : a.api || a.observed_only ? `<span class="av letter" style="--s:${size}px;--c:${esc(a.color)}"><b>${esc((a.provider_name || a.name || "A").slice(0, 1))}</b></span>`
     : `<span class="av bot" style="--s:${size}px;--c:${esc(a.color)}">${robot(a.color)}</span>`;
 
   const STATE = {
@@ -144,18 +161,60 @@ if (/Windows/i.test(navigator.userAgent)) document.documentElement.classList.add
     queued: { t: "排队中", c: "#e8a23a" },
     absent: { t: "未招募", c: "var(--st-absent)" },
   };
+  // 来源由执行信号决定。仅待命时，图标才表示已打开的客户端。
+  const clientPaths = {
+    mcp: '<path d="M10 13a5 5 0 0 0 7 .1l3-3a5 5 0 1 0-7-7l-2 2M14 11a5 5 0 0 0-7-.1l-3 3a5 5 0 0 0 7 7l2-2"/>',
+    desktop: '<rect x="2.25" y="3.25" width="19.5" height="13.5" rx="2.5"/><path d="M12 17v3.7M7.6 20.75h8.8"/>',
+    cli: '<rect x="2.25" y="3.75" width="19.5" height="16.5" rx="3"/><path d="m6.2 8.6 3.6 3.3-3.6 3.25m6 .1h4.9"/>',
+    api: '<path d="M6 18h11.8a4.5 4.5 0 0 0 .5-9A6.6 6.6 0 0 0 5.6 8a5 5 0 0 0 .4 10Z"/>'
+  };
+  function clientIcon(a) {
+    const via = a.state === "working" || a.state === "queued" ? a.active_via : a.open_via;
+    const types = Object.keys(clientPaths).filter(k => via?.includes(k));
+    if (!types.length) return "";
+    const paths = types.map(k => `<svg class="client-icon" data-source="${k}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${clientPaths[k]}</svg>`).join("");
+    return `<span class="client-icons" title="${esc(a.client_label)}" aria-label="${esc(a.client_label)}">${paths}</span>`;
+  }
+
+  // 任务行只显示这一单的来源；汇总头像可以同时有桌面端、CLI 两个信号。
+  function taskClient(a, r) {
+    const backend = r.backend === "cli" || r.backend === "api" ? r.backend : null;
+    const state = r.queued ? "queued" : "working";
+    return { ...a, state, ...(backend ? { active_via:[backend], client_label:"派活 · " + backend.toUpperCase() } : {}) };
+  }
+  function externalStatus(a) {
+    if (a.coordinating) return "统筹中";
+    if (a.state==="working") return "处理中";
+    if (a.foreground) return "前台";
+    if (a.open_via?.includes("cli")) return "CLI 已开";
+    return a.connected?"已连接":"已打开";
+  }
+  function statusDots(a, cls) {
+    // 静止绿点表示正在使用；只有确切的工作信号才转圈、计时。
+    const present = a.observed_only && (a.foreground || a.in_use) && a.state!=="working";
+    const cli = present ? !a.foreground && a.open_via?.includes("cli") : a.state==="working" && a.active_via?.includes("cli");
+    const color = (present ? STATE.working : STATE[a.state] || STATE.off).c;
+    const dot = (extra = "") => `<i aria-hidden="true" class="${cls}${extra}" style="--signal:${color}"></i>`;
+    if (!cli) return dot();
+    if (!a.active_via?.includes("desktop")) return dot(" hollow");
+    // 顺时针走到六点钟时向左运动，实心点在左侧领跑。
+    return `<i aria-hidden="true" class="status-pair">${dot()}${dot(" hollow")}</i>`;
+  }
+
   const LEVEL = { prefer: "主力", ok: "替补", avoid: "禁用" };
   const BILLING = { codex: "体力", claude: "体力", deepseek: "金币", free: "免费", manual: "网页", none: "未接入" };
 
   const money = v => v == null ? "—" : "¥" + Number(v).toFixed(Math.abs(v) < 10 ? 2 : 1);
   const mins = s => s == null ? "—" : s < 60 ? `${Math.round(s)} 秒` : s < 3600 ? `${Math.round(s / 60)} 分钟` : `${(s / 3600).toFixed(1)} 小时`;
   const clock = s => { s = Math.max(0, Math.floor(s)); const m = Math.floor(s / 60), h = Math.floor(m / 60); return h ? `${h}:${String(m % 60).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}` : `${m}:${String(s % 60).padStart(2, "0")}`; };
+  // 用掉的额度百分比：带负号、最多一位小数；期间额度重置过会减出负数，这种算不准，显示「—」
+  const pct = v => v < 0 ? "—" : !v || v < 1 ? "<1%" : `-${+v.toFixed(v < 10 ? 1 : 0)}%`;
   const costText = c => {
     if (!c || !c.ok) return "";
     if (c.cny != null) return "金币 " + money(c.cny);
     const w = c.weekly || 0, f = c.five_hour || 0;
-    if (w || f) return `体力 ${f ? "-" + f + "%" : ""}${w ? (f ? " · 周 -" : "周 -") + w + "%" : ""}`;
-    return "体力 <1%";
+    if (w < 0 || f < 0) return "体力 期间重置过"; // 跨了额度重置，前后相减没有意义
+    return f >= 1 || w >= 1 ? `体力 ${f ? pct(f) : ""}${w ? (f ? " · 周 " : "周 ") + pct(w) : ""}` : "体力 <1%";
   };
   const resetText = ts => { if (!ts) return ""; const d = new Date(ts * 1000), n = new Date(); const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; return d.toDateString() === n.toDateString() ? `今天 ${hm} 恢复` : `${d.getMonth() + 1}/${d.getDate()} ${hm} 恢复`; };
 
@@ -170,5 +229,50 @@ if (/Windows/i.test(navigator.userAgent)) document.documentElement.classList.add
     return hud ? `<button class="fb" data-go="${esc(a.page)}">${esc(a.label)}</button>`
       : `<a class="btn sm" href="#${esc(a.page)}">${esc(a.label)}</a>`;
   }
-  g.AB = { U, issueAction, tr: g.I18N.tr, lang: g.I18N.lang, brandMark, icon, robot, esc, avatar, STATE, LEVEL, BILLING, money, mins, clock, costText, resetText };
+  // 只改有变化的节点：刷新时头像、进度条、滚动位置和鼠标悬停都不断。data-live 的节点由脚本自己管，不碰。
+  const keyOf = n => n.nodeType !== 1 ? "" : n.id || n.dataset.key || (n.dataset.role || "") + "|" + (n.dataset.run || "") + "|" + (n.dataset.msg || "") + "|" + (n.dataset.v || "") + "|" + (n.dataset.tab || "");
+  function morph(a, b, skip) {
+    for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
+    for (const { name, value } of b.attributes) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+    let at = a.firstChild;
+    const live = n => n && n.nodeType === 1 && n.dataset.live != null;
+    for (const n of [...b.childNodes]) {
+      while (live(at)) at = at.nextSibling;
+      let m = at;
+      while (m && (live(m) || m.nodeName !== n.nodeName || keyOf(m) !== keyOf(n))) m = m.nextSibling;
+      if (!m) { a.insertBefore(n, at); continue; }
+      if (m === at) at = at.nextSibling; else a.insertBefore(m, at);
+      if (m.nodeType !== 1) { if (m.nodeValue !== n.nodeValue) m.nodeValue = n.nodeValue; }
+      else if (/^(INPUT|TEXTAREA|SELECT)$/.test(m.nodeName)) { if (m !== document.activeElement) m.replaceWith(n); }
+      else if ((skip && skip(m, n)) || (m.isEqualNode(n) && !m.querySelector("input,textarea,select"))) continue;
+      else morph(m, n, skip);
+    }
+    while (at) { const x = at.nextSibling; if (!live(at)) at.remove(); at = x; }
+  }
+  function paint(el, html, skip) {
+    if (el._html === html) return false;
+    el._html = html;
+    const b = el.cloneNode(false); b.innerHTML = html;
+    morph(el, b, skip);
+    return true;
+  }
+  // 选中底块滑过去，不是一格灭一格亮
+  function slide(box) {
+    if (!box) return;
+    let ind = box.querySelector(":scope>.slide");
+    if (!ind) { ind = document.createElement("i"); ind.className = "slide"; ind.dataset.live = ""; box.prepend(ind); }
+    const on = box.querySelector(":scope>.on");
+    if (!on || !on.offsetWidth) { ind.style.opacity = 0; return; }
+    // 文字被翻译、字体换好、窗口变宽后，按钮会变尺寸：跟着重新对齐
+    if (ind._on !== on) {
+      ind._ro ||= new ResizeObserver(() => slide(box));
+      ind._ro.disconnect(); ind._on = on; ind._ro.observe(box); ind._ro.observe(on);
+    }
+    const first = ind.style.opacity !== "1";
+    if (first) ind.style.transition = "none";
+    ind.style.width = on.offsetWidth + "px"; ind.style.height = on.offsetHeight + "px";
+    ind.style.transform = `translate(${on.offsetLeft}px,${on.offsetTop}px)`; ind.style.opacity = 1;
+    if (first) { void ind.offsetWidth; ind.style.transition = ""; }
+  }
+  g.AB = { morph, paint, slide, clientIcon, taskClient, statusDots, externalStatus, U, issueAction, tr: g.I18N.tr, lang: g.I18N.lang, brandMark, icon, robot, esc, avatar, STATE, LEVEL, BILLING, money, mins, clock, pct, costText, resetText };
 })(window);

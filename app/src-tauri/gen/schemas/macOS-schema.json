@@ -177,10 +177,28 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Enables the hud_beat command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-hud-beat",
+          "markdownDescription": "Enables the hud_beat command without any pre-configured scope."
+        },
+        {
           "description": "Enables the hud_front command without any pre-configured scope.",
           "type": "string",
           "const": "allow-hud-front",
           "markdownDescription": "Enables the hud_front command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the hud_glass command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-hud-glass",
+          "markdownDescription": "Enables the hud_glass command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the hud_material command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-hud-material",
+          "markdownDescription": "Enables the hud_material command without any pre-configured scope."
         },
         {
           "description": "Enables the hud_place command without any pre-configured scope.",
@@ -219,16 +237,40 @@
           "markdownDescription": "Enables the hud_visible command without any pre-configured scope."
         },
         {
+          "description": "Enables the main_material command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-main-material",
+          "markdownDescription": "Enables the main_material command without any pre-configured scope."
+        },
+        {
           "description": "Enables the open_main command without any pre-configured scope.",
           "type": "string",
           "const": "allow-open-main",
           "markdownDescription": "Enables the open_main command without any pre-configured scope."
         },
         {
+          "description": "Denies the hud_beat command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-hud-beat",
+          "markdownDescription": "Denies the hud_beat command without any pre-configured scope."
+        },
+        {
           "description": "Denies the hud_front command without any pre-configured scope.",
           "type": "string",
           "const": "deny-hud-front",
           "markdownDescription": "Denies the hud_front command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the hud_glass command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-hud-glass",
+          "markdownDescription": "Denies the hud_glass command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the hud_material command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-hud-material",
+          "markdownDescription": "Denies the hud_material command without any pre-configured scope."
         },
         {
           "description": "Denies the hud_place command without any pre-configured scope.",
@@ -265,6 +307,12 @@
           "type": "string",
           "const": "deny-hud-visible",
           "markdownDescription": "Denies the hud_visible command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the main_material command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-main-material",
+          "markdownDescription": "Denies the main_material command without any pre-configured scope."
         },
         {
           "description": "Denies the open_main command without any pre-configured scope.",

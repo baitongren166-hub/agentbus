@@ -1,6 +1,10 @@
 """从各 agent 自己的日志里读它最近在干什么（只读，不影响它干活）。规则翻成大白话，不调用 AI。
 """
 import glob, json, os, re, sqlite3, time
+from contextlib import closing
+from functools import lru_cache
+from pathlib import Path
+import presence
 
 H = os.path.expanduser
 
@@ -55,6 +59,16 @@ DOUBAO_CMD = {"点": "在豆包里点「{a}」", "输入": "往豆包输入框�
 
 
 def plain(k, x):
+    import worktext
+    raw = worktext.redact(x)
+    if k == "做" and worktext.is_code(raw):
+        label = worktext.describe(raw, k)
+        if label and label != "执行工具操作":
+            return label
+    return worktext.describe(_plain(k, raw), k)
+
+
+def _plain(k, x):
     """把一步动作翻成大白话（只按规则翻，不调用 AI，不耗额度）。"""
     raw = str(x or "")
     zh = lambda s: len(re.findall(r"[\u4e00-\u9fff]", s)) >= max(4, len(s) * 0.2)
@@ -130,8 +144,8 @@ def plain(k, x):
 
 
 def newest(pattern):
-    fs = glob.glob(H(pattern))
-    return max(fs, key=os.path.getmtime) if fs else None
+    fs = presence.listed(H(pattern))
+    return fs[0][1] if fs else None
 
 
 def tail_lines(path, nbytes=400_000):
@@ -156,35 +170,17 @@ def iso_ts(s):
         return None
 
 
-def acts_claude():
-    f = newest("~/.claude/projects/*/*.jsonl")
-    out = []
-    if not f:
-        return out
-    for l in tail_lines(f):
-        try:
-            d = json.loads(l)
-        except json.JSONDecodeError:
-            continue
-        if d.get("type") != "assistant":
-            continue
-        t = iso_ts(d.get("timestamp"))
-        for c in (d.get("message") or {}).get("content") or []:
-            if not isinstance(c, dict):
-                continue
-            if c.get("type") == "tool_use":
-                i = c.get("input") or {}
-                out.append((t, "做", f"[{c.get('name')}] " + short(i.get("description") or i.get("command") or i.get("file_path") or "")))
-            elif c.get("type") == "text" and c.get("text", "").strip():
-                out.append((t, "说", short(c["text"])))
-    return out
-
-
 def acts_zcode():
     f = newest("~/.zcode/cli/rollout/model-io-*.jsonl")
     out = []
     if not f:
         return out
+    return list(_zcode_log(f, presence.file_key(Path(f))))
+
+
+@lru_cache(maxsize=3)
+def _zcode_log(f, version):
+    out = []
     for l in tail_lines(f, 2_000_000)[-40:]:
         try:
             d = json.loads(l)
@@ -192,8 +188,6 @@ def acts_zcode():
             continue
         r = d.get("response") or {}
         t = iso_ts(d.get("completedAt"))
-        if r.get("reasoningText"):
-            out.append((t, "想", short(r["reasoningText"])))
         for c in r.get("toolCalls") or []:
             i = c.get("input") or {}
             out.append((t, "做", f"[{c.get('name')}] " + short(i.get("description") or i.get("command") or i.get("file_path") or "")))
@@ -203,10 +197,16 @@ def acts_zcode():
 
 
 def acts_codex():
-    f = newest("~/.codex/sessions/*/*/*/*.jsonl")
-    out = []
+    f = next((p for p in _recent_files("~/.codex/sessions/*/*/*/*.jsonl", 7*86400)
+              if not _background_codex(_codex_head(p))), None)
     if not f:
-        return out
+        return []
+    return list(_codex_log(f, presence.file_key(Path(f))))
+
+
+@lru_cache(maxsize=2)
+def _codex_log(f, version):
+    out = []
     for l in tail_lines(f):
         try:
             d = json.loads(l)
@@ -221,7 +221,7 @@ def acts_codex():
                 if c.get("text"):
                     out.append((t, "说", short(c["text"])))
         elif p.get("type") in ("function_call", "custom_tool_call"):
-            out.append((t, "做", f"[{p.get('name')}] " + short(p.get("arguments") or p.get("input"))))
+            out.append((t, "做", f"[{p.get('name')}] " + short(p.get("arguments") or p.get("input"), 8192)))
         elif p.get("type") == "reasoning":
             for s in p.get("summary") or []:
                 if s.get("text"):
@@ -230,69 +230,59 @@ def acts_codex():
 
 
 def acts_opencode():
-    db = H("~/.local/share/opencode/opencode.db")
-    out = []
-    if not os.path.exists(db):
-        return out
-    try:
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1)
-        rows = con.execute("select time_updated, data from part order by time_updated desc limit 30").fetchall()
-        con.close()
-    except sqlite3.Error:
-        return out
-    # opencode v2（2.x）把对话写在 session_message 里，一条消息的 content 是 reasoning / tool / text 列表
-    try:
-        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=1)
-        rows2 = con.execute("select time_updated, data from session_message where type='assistant' order by time_updated desc limit 12").fetchall()
-        con.close()
-    except sqlite3.Error:
-        rows2 = []
-    for tu, data in rows2:
-        try:
-            for c in (json.loads(data).get("content") or []):
-                c2 = {"type": c.get("type"), "text": c.get("text"), "tool": c.get("name"), "state": c.get("state")}
-                rows.append((tu, json.dumps(c2, ensure_ascii=False)))
-        except (json.JSONDecodeError, AttributeError):
-            pass
-    rows.sort(key=lambda r: r[0], reverse=True)
-    rows = rows[:30]
-    for tu, data in reversed(rows):
-        try:
-            d = json.loads(data)
-        except json.JSONDecodeError:
-            continue
-        t = tu / 1000
-        if d.get("type") == "tool":
-            i = (d.get("state") or {}).get("input") or {}
-            out.append((t, "做", f"[{d.get('tool')}] " + short(i.get("description") or i.get("command") or i.get("filePath") or i)))
-        elif d.get("type") == "reasoning" and d.get("text"):
-            out.append((t, "想", short(d["text"])))
-        elif d.get("type") == "text" and d.get("text"):
-            out.append((t, "说", short(d["text"])))
-    return out
+    db = Path.home() / presence.OC
+    if not db.is_file():
+        return []
+    version = (presence.file_key(db), presence.file_key(Path(str(db) + "-wal")))
+    return list(presence.unchanged("acts_opencode", (str(db), version), lambda: _oc_log(db), keep=30))
+
+
+def _oc_log(db):
+    with closing(presence.connect(db)) as con:
+        out = []
+        tables = {x[0] for x in con.execute("select name from sqlite_master where type='table'")}
+        # 2.x 新库的 session_message.content 可以是空数组。动作独立写入 session_part。
+        # 取有序追加的有限尾部，再按更新时间合并。不要扫描几百 MB 的旧 part 表。
+        for table in ("session_part", "session_message", "part"):
+            if table not in tables:
+                continue
+            where = "where type='assistant'" if table=="session_message" else ""
+            for stamp,raw in con.execute(f"select time_updated,data from {table} {where} order by rowid desc limit 36"):
+                try:
+                    obj=json.loads(raw)
+                    items=obj.get("content",[]) if table=="session_message" else [obj]
+                    for item in reversed(items):
+                        if not isinstance(item,dict): continue
+                        kind=item.get("type")
+                        if kind=="tool":
+                            args=(item.get("state") or {}).get("input") or {}
+                            detail=(args.get("description") or args.get("command") or args.get("filePath") or args) if isinstance(args,dict) else args
+                            out.append((stamp/1000, "做", f"[{item.get('name') or item.get('tool')}] "+short(detail)))
+                        elif kind in ("text","reasoning") and item.get("text"):
+                            out.append((stamp/1000,"说" if kind=="text" else "想",short(item["text"])))
+                except (ValueError,TypeError,AttributeError):
+                    continue
+                if len(out)>=30: break
+            if len(out)>=30: break
+        return sorted(dict.fromkeys(reversed(out)),key=lambda x:x[0])[-30:]
 
 
 AG_ROOTS = ("~/.gemini/antigravity", "~/.gemini/antigravity-cli")  # 反重力桌面 / 命令行 agy 的数据目录
 AG_TRANSCRIPT = "/brain/*/.system_generated/logs/transcript.jsonl"  # 一个对话一份，一步一行（追加写）
 
 
-def _ag_main(f):
-    """主人（或派活）开的对话第一步是 USER_EXPLICIT 的输入；反重力自己起的子对话（生图、Browser Viewer…）第一步是系统消息。"""
-    try:
-        with open(f, encoding="utf-8", errors="ignore") as fh:
-            d0 = json.loads(fh.readline() or "{}")
-        return isinstance(d0, dict) and d0.get("type") == "USER_INPUT" and d0.get("source") == "USER_EXPLICIT"
-    except (OSError, ValueError):
-        return False
-
-
 def acts_antigravity():
     """反重力最近动过的那个对话：PLANNER_RESPONSE 一步里有思考（thinking）、工具调用（tool_calls）、回复（content）。"""
     fs = [f for r in AG_ROOTS for f in _recent_files(r + AG_TRANSCRIPT, 30 * 60)]
     f = max(fs, key=os.path.getmtime) if fs else None
-    out = []
     if not f:
-        return out
+        return []
+    return list(_ag_log(f, presence.file_key(Path(f))))
+
+
+@lru_cache(maxsize=2)
+def _ag_log(f, version):
+    out = []
     for l in tail_lines(f, 400_000)[-60:]:
         try:
             d = json.loads(l)
@@ -312,7 +302,10 @@ def acts_antigravity():
     return out
 
 
-SOURCES = {"claude": acts_claude, "zcode": acts_zcode, "codex": acts_codex, "opencode": acts_opencode, "antigravity": acts_antigravity}
+SOURCES = {"zcode": acts_zcode, "codex": acts_codex, "opencode": acts_opencode, "antigravity": acts_antigravity}
+
+
+_summed = {}  # 每位队员上一次的动作和写好的短句：没有新动作就不重写
 
 
 def recent(kind, n=12):
@@ -321,9 +314,20 @@ def recent(kind, n=12):
         return []
     try:
         acts = [x for x in fn() if x[0]][-n:]
-    except Exception as e:  # 日志格式变了也别让页面挂掉
-        acts = [(time.time(), "说", f"读日志出错：{e}")]
-    return [{"ts": t, "t": time.strftime("%H:%M:%S", time.localtime(t)), "k": k, "plain": plain(k, x)} for t, k, x in acts][::-1]
+    except Exception:  # 解析失败不是一条新动作，不能因此点亮工作绿圈
+        return []
+    if _summed.get(kind, (None,))[0] == acts:
+        return [dict(x) for x in _summed[kind][1]]
+    import worktext
+    def summary(k, x):
+        if k == "做":
+            return worktext.action(x) or plain(k, x)
+        if k == "说":
+            return short(worktext.redact(x), 400)
+        return plain(k, x)
+    out = [{"ts": t, "t": time.strftime("%H:%M:%S", time.localtime(t)), "k": k, "plain": summary(k, x)} for t, k, x in acts][::-1]
+    _summed[kind] = (acts, out)
+    return [dict(x) for x in out]
 
 
 # ---------- 在不在一轮对话里（直接用 agent 时也能认出“在干活”，不靠派活记录）----------
@@ -331,80 +335,104 @@ def recent(kind, n=12):
 # 所以再看它自己记的“这一轮开始了 / 结束了”。
 def _recent_files(pattern, within):
     now = time.time()
-    out = []
-    for f in glob.glob(H(pattern)):
-        try:
-            m = os.path.getmtime(f)
-        except OSError:
-            continue
-        if now - m < within:
-            out.append((m, f))
-    return [f for _, f in sorted(out, reverse=True)[:6]]
+    return [f for m, f in presence.listed(H(pattern))[:6] if now - m < within]
+
+
+_heads = {}  # 首行写完就不会再变
 
 
 def _codex_head(f):
     try:
+        key = (str(f), os.stat(f).st_ino)
+    except OSError:
+        return {}
+    if key not in _heads:
+        head = _codex_first(f)
+        if not head.get("id"):
+            return head
+        if len(_heads) > 400:
+            _heads.clear()
+        _heads[key] = head
+    return _heads[key]
+
+
+def _codex_first(f):
+    try:
         with open(f, encoding="utf-8", errors="ignore") as fh:
-            p = (json.loads(fh.readline()) or {}).get("payload") or {}
-        return p
-    except (OSError, json.JSONDecodeError):
+            p = (json.loads(fh.readline(1024*1024)) or {}).get("payload") or {}
+        return p if isinstance(p,dict) else {}
+    except (OSError, json.JSONDecodeError, AttributeError):
         return {}
 
 
-def sessions_codex():
-    """GPT 正在干活的窗口（桌面端 / 命令行自己开的会话）。agentbus 派活起的（originator=codex_exec）不算窗口，它们是队员。"""
-    out = []
-    for f in _recent_files("~/.codex/sessions/*/*/*/*.jsonl", 30 * 60):
-        head = _codex_head(f)
-        if head.get("originator") == "codex_exec":
-            continue
-        last = None
-        for l in tail_lines(f, 300_000):
-            if '"task_' in l or '"turn_aborted"' in l:
-                m = re.search(r'"type":\s*"(task_started|task_complete|turn_aborted)"', l)
-                if m:
-                    last = m.group(1)
-        if last == "task_started":
-            cwd = head.get("cwd") or ""
-            out.append({"agent": "codex", "conv": (head.get("id") or os.path.basename(f)[-41:-6])[:12],
-                        "title": os.path.basename(cwd.rstrip("/")) or "GPT", "cwd": cwd, "t": os.path.getmtime(f)})
-    return out
+def _background_codex(head):
+    """旧版 app-server 同样标为 vscode。后台执行器和原生子对话都不是桌面主位。"""
+    source = head.get("source")
+    origin = str(head.get("originator") or "").casefold()
+    return (origin in {"agentbus","agentbus_worker","codex_exec"} or
+            isinstance(source, dict) or source in ("exec","subagent","subAgent"))
 
 
-def sessions_claude():
-    """Claude 正在干活的窗口：每个对话一个文件，最后一条不是“说完了”（end_turn）就是在干活。标题用对话名，没有就用文件夹名。"""
-    out = []
-    for f in _recent_files("~/.claude/projects/*/*.jsonl", 10 * 60):
-        last, title, cwd = None, None, None
-        for l in tail_lines(f, 200_000)[-200:]:
-            if '"custom-title"' in l:
-                m = re.search(r'"customTitle":"([^"]*)"', l)
-                title = m.group(1) if m else title
-            if cwd is None and '"cwd":"' in l:
-                m = re.search(r'"cwd":"([^"]*)"', l)
-                cwd = m.group(1) if m else None
-            if not (l.startswith('{"') and ('"type":"assistant"' in l or '"type":"user"' in l)):
-                continue
+@lru_cache(maxsize=64)
+def _codex_turn(f, version):
+    head = _codex_head(f)
+    source = head.get("source")
+    if _background_codex(head):
+        return None
+    origin=(head.get("originator") or "").lower()
+    via="desktop" if "desktop" in origin or source=="vscode" else "cli" if source in ("cli","tui") or "cli" in origin else "unknown"
+    # 完整的事件行才算。工具结果里引用的 task_started 不计入。
+    last=None
+    with open(f,"rb") as fh:
+        fh.seek(max(0,version[1]-8*1024*1024))
+        for line in fh:
+            if not line.endswith(b"\n") or b"event_msg" not in line[:160]:continue
+            if b"task_" not in line[:256] and b"turn_aborted" not in line[:256]:continue
             try:
-                d = json.loads(l)
-            except json.JSONDecodeError:
-                continue
-            if d.get("type") in ("user", "assistant") and not d.get("isSidechain"):
-                last = d
-        if last and not (last["type"] == "assistant" and ((last.get("message") or {}).get("stop_reason") in ("end_turn", "stop_sequence", "max_tokens", "refusal"))):
-            out.append({"agent": "claude", "conv": os.path.basename(f)[:12], "title": title or os.path.basename((cwd or "").rstrip("/")) or "Claude",
-                        "cwd": cwd, "t": os.path.getmtime(f)})
+                ev=json.loads(line)
+                if ev.get("type")!="event_msg":continue
+                k=ev["payload"]["type"]
+                if k in ("task_started","task_complete","turn_aborted"):last=k
+            except (ValueError,KeyError,TypeError,AttributeError):continue
+    cwd=head.get("cwd") or ""
+    thread=head.get("id") or os.path.basename(f)[-41:-6]
+    return last, {"agent":"codex","conv":thread[:12],"thread":thread,
+           "title":os.path.basename(cwd.rstrip("/")) or "GPT","cwd":cwd,"t":version[2]/1e9,"via":via}
+
+
+def sessions_codex(status=None):
+    out=[]
+    known=False
+    for p in presence.recent_paths(Path.home(),".codex/sessions/*/*/*/*.jsonl",1800,24):
+        try:
+            last=_codex_turn(str(p),presence.file_key(p))
+            if last and last[0]:
+                known=True
+                if last[0]=="task_started":out.append(last[1])
+        except (OSError,ValueError,TypeError,AttributeError):continue
+    if status is not None and known:
+        status["codex"]={x["via"] for x in out}
     return out
 
 
-SESSIONS = {"codex": sessions_codex, "claude": sessions_claude}
+def _etime(s):
+    d, _, rest = s.strip().rpartition("-")
+    parts = [int(x) for x in rest.split(":")]
+    while len(parts) < 3:
+        parts.insert(0, 0)
+    return (int(d) if d else 0) * 86400 + parts[0] * 3600 + parts[1] * 60 + parts[2]
 
 
-def live_sessions(kinds=("claude", "codex")):
+SESSIONS = {"codex": sessions_codex}
+
+
+def live_sessions(kinds=("codex",), *, status=None):
     out = []
     for k in kinds:
+        if k=="claude":
+            continue
         try:
-            out += SESSIONS[k]()
+            out += SESSIONS[k](status) if k=="codex" and status is not None else SESSIONS[k]()
         except Exception:
             pass
     return out
@@ -414,31 +442,20 @@ def live_codex():
     return bool(sessions_codex())
 
 
-def live_claude():
-    return bool(sessions_claude())
-
-
 def live_antigravity():
-    """反重力有对话在一轮中间：最后一步不是“不带工具调用的回复”（主人刚发话 / 刚调了工具 / 工具在跑）。
-    它不记“这一轮结束了”，被中途停掉的对话最后一步会一直停在工具上，所以只看 10 分钟内写过的。"""
+    """反重力有对话在一轮中间（含等后台任务、报错后自动重试），判断和悬浮窗的客户端识别是同一份。"""
     for r in AG_ROOTS:
-        for f in _recent_files(r + AG_TRANSCRIPT, 10 * 60):
-            if not _ag_main(f):
-                continue  # 子对话在跑时主对话自己也停在工具调用上，看主对话就够了
-            last = None
-            for l in tail_lines(f, 200_000)[-20:]:
-                try:
-                    row = json.loads(l)
-                    if isinstance(row, dict):
-                        last = row
-                except json.JSONDecodeError:
-                    pass
-            if last and not (last.get("type") == "PLANNER_RESPONSE" and not last.get("tool_calls")):
-                return True
+        for f in _recent_files(r + AG_TRANSCRIPT, presence.AG_WAIT):
+            try:
+                f = Path(f)
+                if (presence.gemini_until(f, presence.file_key(f)) or 0) > time.time():
+                    return True
+            except (OSError, ValueError, TypeError, AttributeError):
+                pass
     return False
 
 
-LIVE = {"codex": live_codex, "claude": live_claude, "antigravity": live_antigravity}
+LIVE = {"codex": live_codex, "antigravity": live_antigravity}
 
 
 def live(kind, acts=None):
@@ -460,35 +477,10 @@ def starts_codex(within):
     out = []
     for f in _recent_files("~/.codex/sessions/*/*/*/*.jsonl", within):
         head = _codex_head(f)
-        if not head.get("id") or head.get("originator") == "codex_exec":  # codex exec = agentbus 派活起的
+        if not head.get("id") or _background_codex(head):
             continue
         t = iso_ts(head.get("timestamp")) or os.path.getctime(f)
         out.append({"agent": "codex", "conv": head["id"], "cwd": head.get("cwd") or "", "t": t})
-    return out
-
-
-def starts_claude(within):
-    out = []
-    for f in _recent_files("~/.claude/projects/*/*.jsonl", within):
-        try:
-            st = os.stat(f)
-        except OSError:
-            continue
-        t = getattr(st, "st_birthtime", st.st_ctime)
-        cwd = None
-        try:
-            with open(f, encoding="utf-8", errors="ignore") as fh:
-                for _ in range(30):
-                    l = fh.readline()
-                    if not l:
-                        break
-                    m = re.search(r'"cwd":"([^"]*)"', l)
-                    if m:
-                        cwd = m.group(1)
-                        break
-        except OSError:
-            pass
-        out.append({"agent": "claude", "conv": os.path.basename(f)[:-6], "cwd": cwd or "", "t": t})
     return out
 
 
@@ -617,7 +609,7 @@ def starts_workbuddy(within):
     return out
 
 
-STARTS = {"codex": starts_codex, "claude": starts_claude, "zcode": starts_zcode, "opencode": starts_opencode,
+STARTS = {"codex": starts_codex, "zcode": starts_zcode, "opencode": starts_opencode,
           "antigravity": starts_antigravity, "workbuddy": starts_workbuddy}
 
 # agentbus 自己派的活：提示词开头是固定模板（core/agentbus.py build_prompt），群聊、聊天室也有固定开头
@@ -689,6 +681,8 @@ def new_conversations(within=600):
     """各家新开的对话，去掉 agentbus 派活起的。first=None 表示第一句还没落盘（调用方先等等再问）。"""
     out, mine, wins = [], None, []
     for k, fn in STARTS.items():
+        if k == "claude":
+            continue
         try:
             for x in fn(within):
                 if time.time() - x["t"] >= within:
@@ -697,7 +691,7 @@ def new_conversations(within=600):
                     continue
                 if mine is None:
                     mine, wins = _dispatched_ids(), _dispatch_windows()
-                if x["conv"] in mine or (not x.get("desktop") and _from_dispatch(x, wins)):
+                if x["conv"] in mine or (k!="codex" and not x.get("desktop") and _from_dispatch(x, wins)):
                     continue
                 out.append(x)
         except Exception:
@@ -707,7 +701,7 @@ def new_conversations(within=600):
 
 
 # 看对话记录里真的用过 agentbus：调过 agentbus 的工具 / 跑过 agentbus 命令，或者主人自己在对话里说了“agentbus”。
-# 派活起的 GPT 会话（originator=codex_exec）是队员，不算窗口。每个文件只往后读新增的部分，结果存在 ~/.agentbus/buswin.json。
+# 派活起的 Codex 会话是队员，不算窗口。每个文件只往后读新增的部分，结果存在 ~/.agentbus/buswin.json。
 BUSWIN_CACHE = os.path.join(os.environ.get("AGENTBUS_HOME") or os.path.expanduser("~/.agentbus"), "buswin.json")
 _bw = None
 
@@ -748,16 +742,22 @@ def _bus_hit(kind, line):
 def bus_windows(days=7):
     """[(agent, conv12, cwd, mtime)]：近几天接入过 agentbus 的 Claude / GPT 对话窗口。"""
     global _bw
+    migrated = False
     if _bw is None:
         try:
-            _bw = json.load(open(BUSWIN_CACHE))
+            with open(BUSWIN_CACHE) as cache:
+                _bw = json.load(cache)
         except (OSError, json.JSONDecodeError):
             _bw = {}
-        if _bw.get("_v") != 3:  # 判定规则改过：旧结果作废，重扫
-            _bw = {"_v": 3}
-    now, changed, out = time.time(), False, []
-    for kind, pattern in (("claude", "~/.claude/projects/*/*.jsonl"), ("codex", "~/.codex/sessions/*/*/*/*.jsonl")):
-        for f in _recent_files(pattern, days * 86400) if False else glob.glob(H(pattern)):
+        if _bw.get("_v") == 3:
+            # 只迁移当前原生目录的有效记录，不按历史缓存里的路径访问文件。
+            _bw["_v"] = 4
+            migrated = True
+        if _bw.get("_v") != 4:
+            _bw = {"_v": 4}
+    now, changed, out = time.time(), migrated, []
+    for kind, pattern in (("codex", "~/.codex/sessions/*/*/*/*.jsonl"),):
+        for f in glob.glob(H(pattern)):
             try:
                 st = os.stat(f)
             except OSError:
@@ -765,28 +765,37 @@ def bus_windows(days=7):
             if now - st.st_mtime > days * 86400:
                 continue
             c = _bw.get(f) or {"off": 0, "hit": False, "skip": False, "conv": None, "cwd": None}
+            if migrated and c.get("off") and not c.get("skip") and _background_codex(_codex_head(f)):
+                c.update(skip=True,hit=False)
             if not c["hit"] and not c["skip"] and st.st_size > c["off"]:
                 with open(f, "rb") as fh:
                     if c["off"] == 0 and kind == "codex":
-                        head = (json.loads(fh.readline() or b"{}") or {}).get("payload") or {}
-                        if head.get("originator") == "codex_exec":
+                        head = _codex_head(f)
+                        if not head:
+                            continue  # 写入中的首行下次再看，不能把它当作主位
+                        if _background_codex(head):
                             c["skip"] = True
                         c["conv"], c["cwd"] = (head.get("id") or "")[:12], head.get("cwd")
                         fh.seek(0)
                     if kind == "claude":
                         c["conv"] = os.path.basename(f)[:12]
                     fh.seek(c["off"])
-                    data = fh.read()
-                text = data.decode("utf-8", "ignore")
-                last_nl = text.rfind("\n")
-                for l in text[:last_nl + 1].splitlines() if last_nl >= 0 else []:
-                    if c["cwd"] is None and kind == "claude" and '"cwd":"' in l:
-                        m = re.search(r'"cwd":"([^"]*)"', l)
-                        c["cwd"] = m.group(1) if m else None
-                    if not c["skip"] and _bus_hit(kind, l):
-                        c["hit"] = True
-                        break
-                c["off"] = c["off"] + len(text[:last_nl + 1].encode("utf-8")) if not c["hit"] else st.st_size
+                    # 按完整记录推进字节偏移。未写完的尾行留给下一轮，不复制整份日志。
+                    while not c["skip"] and c["off"] < st.st_size:
+                        raw = fh.readline()
+                        if not raw.endswith(b"\n"):
+                            break
+                        c["off"] = fh.tell()
+                        need_cwd = kind == "claude" and c["cwd"] is None
+                        if not need_cwd and b"agentbus" not in raw:
+                            continue
+                        line = raw.decode("utf-8", "ignore")
+                        if need_cwd:
+                            m = re.search(r'"cwd":"([^"]*)"', line)
+                            c["cwd"] = m.group(1) if m else None
+                        if _bus_hit(kind, line):
+                            c["hit"] = True
+                            break
                 _bw[f] = c
                 changed = True
             if c.get("hit") and not c.get("skip"):

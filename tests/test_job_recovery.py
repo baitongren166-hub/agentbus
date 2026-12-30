@@ -47,7 +47,13 @@ class JobRecoveryTest(unittest.TestCase):
                 patch.object(agentbus, "load_config", return_value={}), patch.object(agentbus, "_CUR", {}):
             run = Path(folder) / "job"
             run.with_suffix(".last.md").write_text("old answer")
-            text, _, _, _ = agentbus.run_agent("codex", agent, Path(folder), "continue", "test-session", run)
+            sid = "018ba7e8-0ae5-7728-ba94-0b13c681f60d"
+            bus = Path(folder) / ".agentbus"
+            old = bus / "codex-workers/default/sessions/2026/12/28" / f"rollout-2026-12-28T11-00-00-{sid}.jsonl"
+            old.parent.mkdir(parents=True)
+            old.write_text(json.dumps({"type":"session_meta","payload":{"id":sid,"originator":"agentbus_worker"}})+"\n")
+            with patch.object(config,"HOME",bus),patch.dict(agentbus.os.environ,{"HOME":folder,"CODEX_HOME":str(Path(folder)/".codex")},clear=True):
+                text, _, _, _ = agentbus.run_agent("codex", agent, Path(folder), "continue", sid, run)
             self.assertIn("test failure", text)
             self.assertTrue(agentbus._looks_failed(text))
 

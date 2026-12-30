@@ -2,103 +2,68 @@
 
 <h1 align="center">agentbus</h1>
 
-<p align="center"><b>Stop being the messenger between your AI windows.</b><br>
-agentbus turns the agents already on your computer — Codex, Antigravity, ZCode, OpenCode, WorkBuddy, any OpenAI-compatible API — into one team that works together. One <b>lead</b> plans, teammates work in parallel with their own local abilities, finished jobs report back automatically, and every job is billed against your real quota.</p>
+<p align="center"><b>Turn the AI agents on your computer into one team.</b><br>
+Talk to one of them and it hands work to the rest. See who is working, how far along they are and what it costs.</p>
 
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">中文</a></p>
 
-<p align="center"><a href="#install">Download</a> · <a href="#videos">Videos</a> · <a href="#quick-start">Quick start</a> · <a href="#screenshots">Screenshots</a> · <a href="#how-is-this-different">Comparison</a></p>
+<p align="center"><a href="#install">Install</a> · <a href="#quick-start">Quick start</a> · <a href="#supported-agents">Supported agents</a> · <a href="#data-and-privacy">Data and privacy</a> · <a href="app/CHANGELOG.md">Changelog</a></p>
 
-<p align="center"><img src="docs/screenshots/en/hero.jpg" width="900" alt="The floating island expanded over the Base, where each teammate works at a desk in a pixel office"></p>
+<p align="center"><img src="docs/screenshots/en/hero.jpg" width="960" alt="The floating island at the top of the screen, above the Base page"></p>
 
-## Videos
+agentbus works with Codex, Antigravity, ZCode, OpenCode, WorkBuddy and any OpenAI-compatible API. Whichever agent you talk to becomes the **lead**. It splits the work and dispatches it, teammates run in parallel with their own local abilities, and results come back on their own.
 
-<table><tr>
-<td align="center" width="33%"><a href="https://github.com/baitongren166-hub/agentbus/releases/download/v0.6.0/agentbus-concept.mp4"><img src="docs/videos/concept.jpg" alt="Concept film"></a><br><b>Concept film</b><br><sub>What if they were a team? · 1:32</sub></td>
-<td align="center" width="33%"><a href="https://github.com/baitongren166-hub/agentbus/releases/download/v0.6.0/agentbus-launch.mp4"><img src="docs/videos/launch.jpg" alt="Launch video"></a><br><b>Launch video</b><br><sub>Each one is good at something · 0:58</sub></td>
-<td align="center" width="33%"><a href="https://github.com/baitongren166-hub/agentbus/releases/download/v0.6.0/agentbus-demo.mp4"><img src="docs/videos/demo.jpg" alt="Walkthrough"></a><br><b>Walkthrough</b><br><sub>Real UI, step by step · 1:48</sub></td>
-</tr></table>
+## The floating island
 
-<p align="center"><sub>Videos are in Chinese with the real app UI. Click a cover to download and watch.</sub></p>
+It sits at the edge of your screen and shows who is working. While agents work, a faint light drifts inside the glass. When someone starts, delivers, fails or stops, a wave of light spreads from them.
 
-## The problem
+<p align="center"><img src="docs/screenshots/en/wave.gif" width="720" alt="A wave of light crossing the island on delivery"></p>
 
-You probably have several AI agents installed, and each is good at something different. One plans well, one makes images, one can drive your desktop and record the screen. But they don't know each other:
+- **Offices**: a lead and the teammates it dispatched are stacked together, and the lead has a soft gold ring. Agents working alone sit in the bar on the right.
+- **Status**: an orbiting dot means working, a still gray dot means idle. On rate limits or service errors the dot changes color and the error code pops out.
+- **Docking**: drag it to any edge of the screen, or let it float.
+- **Materials**: liquid glass, clear, frosted, graphite and black.
 
-- **You are the copy-paste bus.** Copy the plan from one window, paste it into another, switch, wait, copy the result back.
-- **You can't see who is doing what.** Is that job done? Stuck? You check each window by hand.
-- **Nobody reports back.** A job finishes in the background and the agent that asked for it never hears about it.
-- **Spending is a blur.** How much of your 5-hour / weekly quota did this batch use? Did it start burning paid credits?
+### Click it to open the workbench
 
-agentbus is a local office layer. You keep talking to the agent you already use; it becomes the **lead**, hands jobs to the rest of the team, and progress, results and costs all land in one place.
+Every job's public replies, commands and output are here. Add a message, interrupt and adjust, pause, or continue in the same session.
 
-## What it does
+<p align="center"><img src="docs/screenshots/en/workbench.jpg" width="760" alt="The workbench inside the expanded island"></p>
 
-### Join from any conversation
-Send the first message in any agent's window and the floating island asks **"Join the bus?"**. Click once and that window becomes the lead — no plugin to install, no config to edit. Agents with hooks (Claude Code, Codex, ZCode, WorkBuddy, Antigravity) are set up with one click; for anything else agentbus gives you a one-line join phrase.
+## The main window
 
-### One sentence, many agents at once
-Ask the lead for something like *"make a 60-second product video"*. It splits the work and dispatches it: GPT generates and gathers assets, Antigravity writes the copy, ZCode drives the desktop and records a demo — at the same time, each using its own **local abilities** (files, browser, screen recording, image generation, shell). When they finish, results come back to the lead automatically to be put together.
+### Base
 
-### Roles, not names
-Give each teammate roles — coordination, copywriting, screen recording, video editing, asset gathering… — as **primary** or **backup**. Dispatch by role and agentbus picks the right teammate; one teammate can be cloned to take two jobs in parallel.
+One card per teammate. Change the model, set the effort level and add clones right on the card.
 
-### The floating island
-A Dynamic-Island-style capsule at the edge of your screen:
-- collapsed, it shows who is working and for how long;
-- hover or click to expand: each teammate's state and **remaining quota**;
-- drag it to any edge and it docks there (top, bottom, left, right, or floating);
-- it pops a card when a job finishes, and asks to connect when you open a new agent conversation.
+<p align="center"><img src="docs/screenshots/en/base.jpg" width="900" alt="Base: teammate cards"></p>
 
-### An office that feels alive
-Every teammate is a chibi character at a desk in a cozy pixel office. They doze when idle and get to work when a job starts. Each lead has its **own office**, with the conversations it ran grouped by project.
+### Usage
 
-### Chat room relay
-`@teammate` in a channel dispatches a job; a teammate whose reply `@`s someone else hands the work on — no need for you to pass messages along. Group-talk mode lets teammates discuss in turns, and long history is compressed into notes automatically.
+Every job by time, project, teammate and role. Subscription quota, money and tokens are counted separately, and missing data is marked as missing.
 
-### Billing and safety rails
-Time, subscription quota and money are recorded for every job. When a subscription quota runs out, agentbus stops instead of quietly spending paid credits. A watchdog restarts a teammate that has gone quiet. Claude is permanently sealed in AgentBus.
+<p align="center"><img src="docs/screenshots/en/usage.jpg" width="900" alt="The Usage page"></p>
 
-## Screenshots
+### Focus
 
-| | |
-|---|---|
-| <img src="docs/screenshots/en/hud.jpg" alt="Floating island: collapsed, join prompt, expanded with quotas, docked to the side"> | <img src="docs/screenshots/en/office.jpg" alt="Office: one office per lead"> |
-| **Floating island** — collapsed capsule, "join the bus?" prompt, expanded panel with remaining quota, and side docking | **Offices** — every lead has its own office; conversations are grouped by project |
-| <img src="docs/screenshots/en/team.jpg" alt="Teammates"> | <img src="docs/screenshots/en/roles.jpg" alt="Roles"> |
-| **Teammates** — portraits, brains (models), roles and quota at a glance | **Roles** — equip roles by category, primary or backup |
-| <img src="docs/screenshots/en/chat.jpg" alt="Chat room"> | <img src="docs/screenshots/en/report.jpg" alt="Report"> |
-| **Chat room** — `@` a teammate to dispatch; teammates relay work to each other | **Report** — real cost per batch: coins, stamina, time, MVP |
-| <img src="docs/screenshots/en/connect.jpg" alt="Connect"> | |
-| **Connect** — one-click hooks, manual setup, or a join phrase for any agent | |
+Where your day went, how often you were interrupted and your longest unbroken stretch. Off by default. When on, the data stays on this computer.
 
-## Supported agents
+<p align="center"><img src="docs/screenshots/en/focus.jpg" width="900" alt="The Focus page"></p>
 
-| Agent | How jobs run | Quota / cost |
-|---|---|---|
-| Claude Code | Permanently sealed in AgentBus | — |
-| Codex CLI (GPT) | `codex exec` | 5-hour / weekly subscription quota |
-| Antigravity | `agy -p` | Per-model quota read from the Antigravity app |
-| OpenCode, ZCode, DeepSeek Harness | CLI | DeepSeek balance |
-| WorkBuddy / CodeBuddy | CLI | Local credit usage |
-| Qwen Code, Kimi CLI, Cursor Agent | CLI | Time only |
-| Any OpenAI-compatible API (DeepSeek, GLM, Kimi, Qwen, OpenRouter…) | Built-in API teammate that can read and write project files | Balance, where the provider has a balance API |
+### Memory
 
-Missing ones can be installed from the Lounge with **Recruit** (Antigravity opens its official download page).
+Teammates can suggest something to remember. It takes effect only after you approve it, and then the whole team can read it. Use **Ask** to ask about memory, progress and usage.
 
-## How is this different
+<p align="center"><img src="docs/screenshots/en/memory.jpg" width="900" alt="The Memory page"></p>
 
-Good open-source projects already cover parts of this. agentbus does not try to replace them:
+## Dispatching work
 
-| Approach | Examples | What they do well | What agentbus adds |
-|---|---|---|---|
-| Several agents in parallel git worktrees | Claude Squad, Crystal, Vibe Kanban | Parallel coding in one repo, diff review | Not just code: copy, images, screen recordings, research. Jobs are routed by **role** |
-| The main agent calls other models over MCP | PAL MCP, Roundtable | A second opinion mid-task | A dispatch is a real **job**: queued, concurrency-limited, restarted when stalled, and it **reports back to the lead**. Any MCP-capable agent can lead |
-| Pixel-art office that shows agent status | Pixel Agents, claude-office | Delightful visibility | The office *is* the dispatcher, plus the floating island |
-| @-mention several models in one chat | Fixy Code | Compare answers | `@teammate` **dispatches a job**; replies hand work on |
-| Token usage reports | ccusage | After-the-fact totals | Billing **per job** across subscription quota and pay-as-you-go balance, with a hard stop before paid credits |
-
-In short: most tools solve one step. agentbus wires join → dispatch → progress → report back → billing into one loop, across the agents you already use.
+- **By role**: assign roles with a primary and backups. Dispatch to a role and agentbus picks the teammate.
+- **In parallel**: several teammates work at once, and one teammate can be cloned. Jobs that need the screen, such as recording, queue up automatically.
+- **Reports back**: results return to the lead. Long jobs and large batches report progress along the way.
+- **Quota guard**: when your GPT subscription quota runs out, dispatch stops instead of spending paid credits.
+- **Retries**: a teammate that goes quiet is restarted in a new session, along with anything you added midway.
+- **From your phone**: connect Feishu to pick projects, dispatch work and receive results. Away mode keeps the computer awake.
 
 ## Install
 
@@ -107,13 +72,15 @@ Download the installer for your platform from [Releases](../../releases):
 | Platform | File |
 |---|---|
 | macOS (Apple silicon / Intel) | `.dmg` |
-| Windows 10/11 | `.exe` installer (per-user, no admin needed) |
+| Windows 10/11 | `.exe`, installs per user, no admin rights needed |
 | Linux | `.deb` or `.AppImage` |
 
-> The macOS build is not signed yet. On first launch, right-click agentbus in Finder → Open, or run
+> The macOS build is not signed. On first launch, right-click agentbus in Finder → Open, or run
 > `xattr -dr com.apple.quarantine /Applications/agentbus.app`
 
-**Run from source** (Python 3.9+, no extra dependencies):
+Liquid glass and clear need macOS 26. Earlier macOS versions can use frosted. Windows and Linux use an opaque background.
+
+**Run from source** (Python 3.9+, no extra dependencies for the core service):
 
 ```bash
 git clone https://github.com/baitongren166-hub/agentbus.git ~/agentbus
@@ -121,56 +88,77 @@ python3 ~/agentbus/core/service.py                        # local service, UI at
 ln -s ~/agentbus/core/agentbus.py ~/.local/bin/agentbus   # CLI (optional)
 ```
 
-The desktop app (island, menu bar) is built with Tauri: `cd app && npm ci && npx tauri build`.
+The desktop app is built with Tauri: `cd app && npm ci && npx tauri build`.
 
 ## Quick start
 
-1. Open agentbus. On first launch it looks at which agents you have, sets up a lineup and starts a short tour.
-2. Open a conversation in any agent you use and send a message — the island asks whether to join. Click **Connect**.
-   For manual setup in a supported client, register the `agentbus` MCP server with command `python3` and argument `~/agentbus/core/mcp_server.py`.
-3. Talk to your lead in plain language:
+1. Open agentbus. It checks which agents you have and sets up a lineup.
+2. Start a conversation in an agent you already use and send a message. When the island asks whether to join, click **Connect**.
+3. Talk to it in plain language:
    - "Who's in the office and how much quota is left?"
-   - "At the same time: have GPT make three illustrations and Antigravity write the copy. Tell me when both are done."
+   - "At the same time, have GPT make three illustrations and Antigravity write the copy. Tell me when both are done."
    - "How much quota and money did this batch use?"
 
-Or from the command line:
+Or use the command line:
 
 ```bash
 agentbus ask opencode "Turn the meeting notes in docs/ into a table" --tag research
-agentbus ask "screen recording" "Record a 30-second demo of the settings page"   # a role: picks by preference
-agentbus wait                                                                    # wait for your jobs
-agentbus bill                                                                    # real cost of this batch
+agentbus ask recording "Record a 30-second demo of the settings page"   # a role name picks the teammate
+agentbus wait --smart                                                  # wait for jobs from this window
+agentbus bill                                                          # real cost of this batch
 ```
+
+Run `agentbus --help` for all commands.
+
+## Supported agents
+
+| Agent | Dispatch | Quota or cost shown |
+|---|---|---|
+| Codex (GPT) | CLI | 5-hour and weekly subscription quota |
+| Antigravity | CLI | Quota per model |
+| OpenCode, ZCode, DeepSeek Harness | CLI | DeepSeek balance |
+| WorkBuddy / CodeBuddy | CLI | Local credit usage |
+| Qwen Code, Kimi CLI, Cursor Agent | CLI | Time |
+| Doubao | CLI (install doubao-cli separately) | Time |
+| OpenAI-compatible APIs (DeepSeek, GLM, Kimi, Qwen, OpenRouter and more) | Built in, can read and write project files | Balance, if the provider has a balance API |
+
+For agents you don't have yet, click **Recruit** in the Base to install them or open the official download page.
 
 ## Data and privacy
 
-- AgentBus stores its data locally in `~/.agentbus/` (override with `AGENTBUS_HOME`) and collects no telemetry. Configured agents, balance providers, and the optional update check use their respective services. The opt-in Feishu integration sends project names, cards, messages and attachments used in Feishu chats to Feishu.
-- API keys go to the macOS Keychain, Windows DPAPI, or a user-only file on Linux; the UI and logs only show fingerprints. A key agentbus discovers can only be sent to the host it was configured for.
-- The service listens on `127.0.0.1` only, rejects cross-site browser requests, and only accepts changes from processes of the same system user.
-- Installing hooks backs up the other agent's config first and only touches agentbus's own entries; uninstalling restores what was there.
+- Data is stored in `~/.agentbus/` on your computer (override with `AGENTBUS_HOME`). There is no telemetry.
+- Network access: teammates use their own model services, balance checks contact the matching provider, and update checks contact GitHub Releases. Ask sends your question and the relevant records it finds to the model you choose.
+- Feishu is opt-in. When enabled, project names, cards, messages and attachments used in Feishu chats are sent to Feishu.
+- Focus is off by default. When on, it samples locally, keeps 14 days by default, and does not record what you type or window titles.
+- API keys go to the macOS Keychain, Windows DPAPI, or a user-only file on Linux. The UI and logs only show fingerprints.
+- The service listens on `127.0.0.1` only and rejects cross-site browser requests.
+- Installing hooks backs up the agent's config first and only changes agentbus's own entries. Uninstalling restores it.
 
-## Layout
+## Videos
+
+Recorded with v0.6.0 and in Chinese. The interface has changed since, but the way the team works is the same. Click a cover to download.
+
+<table><tr>
+<td align="center" width="33%"><a href="https://github.com/baitongren166-hub/agentbus/releases/download/v0.6.0/agentbus-concept.mp4"><img src="docs/videos/concept.jpg" alt="Concept film"></a><br><b>Concept film</b> · 1:32</td>
+<td align="center" width="33%"><a href="https://github.com/baitongren166-hub/agentbus/releases/download/v0.6.0/agentbus-launch.mp4"><img src="docs/videos/launch.jpg" alt="Launch video"></a><br><b>Launch video</b> · 0:58</td>
+<td align="center" width="33%"><a href="https://github.com/baitongren166-hub/agentbus/releases/download/v0.6.0/agentbus-demo.mp4"><img src="docs/videos/demo.jpg" alt="Walkthrough"></a><br><b>Walkthrough</b> · 1:48</td>
+</tr></table>
+
+## Development
 
 | Path | What |
 |---|---|
-| `core/service.py` | Local service (127.0.0.1:8790): data for the UI, SSE push |
-| `core/agentbus.py` | CLI: dispatch, wait, billing, hooks |
-| `core/mcp_server.py` | MCP server (`agentbus_*` tools) |
-| `core/connectors.py` | How each agent connects (hooks, manual setup, join phrase) |
-| `core/activity.py` | Reads each agent's session logs to see what it is doing |
-| `core/chat.py`, `core/quota.py`, `core/playbook.py` | Chat room, quota readings, playbooks |
-| `core/pf.py` | macOS / Windows / Linux differences |
-| `ui/` | Main window and island; `ui/i18n/` holds the English dictionary |
+| `core/` | Local service, CLI, MCP server, dispatch and billing |
+| `ui/` | Main window and island. `ui/i18n/` holds the English dictionary |
 | `app/` | Tauri desktop shell |
+| `tests/` | `python3 -m unittest discover -s tests` |
 
-## Translating
+Issues and pull requests are welcome. For UI changes, check light and dark, and the island docked at the top and on a side. For backend changes, dispatch a real job.
 
-UI strings are written in Chinese in the source and translated at runtime. After changing UI text, run `python3 scripts/i18n-extract.py`, translate the entries in `ui/i18n/missing.json` into `ui/i18n/extra.en.json`, then `python3 scripts/i18n-build.py`.
+UI strings are written in Chinese in the source and translated at runtime. After changing text, run `python3 scripts/i18n-extract.py`, translate the entries in `ui/i18n/missing.json` into `ui/i18n/extra.en.json`, then run `python3 scripts/i18n-build.py`.
 
-## Contributing
+## Credits and license
 
-Issues and PRs are welcome. For UI changes, please check light and dark themes and both top and side docking of the island; for backend changes, run one real dispatch.
+The island's wave is adapted from [distortion-waves](https://github.com/Jakubantalik/Libraries.dev) by Jakub Antalik (MIT). The chat design is inspired by agentchattr (MIT).
 
-## License
-
-[MIT](LICENSE)
+agentbus is released under the [MIT](LICENSE) license.

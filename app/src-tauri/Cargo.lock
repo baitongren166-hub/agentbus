@@ -10,8 +10,10 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agentbus"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
+ "objc2",
+ "objc2-foundation",
  "serde_json",
  "tauri",
  "tauri-build",
@@ -2070,6 +2072,7 @@ checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
 dependencies = [
  "bitflags 2.13.2",
  "block2",
+ "libc",
  "objc2",
  "objc2-core-foundation",
 ]

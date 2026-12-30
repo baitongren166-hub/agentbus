@@ -1,0 +1,119 @@
+/* 消耗：左边数字和时间图，右边排行；窄的时候上下排 */
+.dk.sp { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1.28fr) minmax(0, 1fr); gap: 12px 22px; padding: 12px 16px 14px; font-variant-numeric: tabular-nums; }
+.dk.sp button { transition: background .15s, color .15s; }
+.sp-top { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; min-width: 0; height: 28px; }
+.sp-seg, .sp-dims { position: relative; isolation: isolate; display: flex; flex: none; padding: 2px; border-radius: 9px; background: var(--dk-control); }
+.dk .sp-seg button, .dk .sp-dims button { height: 24px; padding: 0 11px; border-radius: 7px; font-size: 12px; color: var(--ink-2); background: none; }
+.dk .sp-seg button.on, .dk .sp-dims button.on { color: var(--ink); font-weight: 600; }
+.sp .slide { position: absolute; margin: 0; padding: 0; z-index: -1; top: 0; left: 0; border-radius: 7px; background: var(--dk-rule); pointer-events: none; transition: transform .3s cubic-bezier(.32,.72,0,1), width .3s cubic-bezier(.32,.72,0,1), opacity .15s; }
+.dk-main .slide { background: var(--surface); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.sp-chips { display: flex; gap: 6px; min-width: 0; flex: 0 1 auto; overflow: hidden; }
+.dk .sp-chips button { flex: 0 1 auto; min-width: 0; height: 24px; padding: 0 5px 0 10px; border-radius: 12px; font-size: 12px; color: var(--ink); background: color-mix(in srgb, var(--accent) 20%, transparent); }
+.sp-chips span { overflow: hidden; text-overflow: ellipsis; max-width: 190px; }
+.sp-chips i { font-style: normal; width: 16px; opacity: .7; text-align: center; }
+.sp-cmp { margin-left: auto; white-space: nowrap; font-size: 12px; color: var(--ink-2); }
+.sp-left { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.sp-nums { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin: 0 -8px; }
+.dk .sp-nums button { display: block; height: auto; padding: 7px 8px 8px; border-radius: 10px; text-align: left; min-width: 0; background: none; }
+.dk .sp-nums button:hover { background: var(--dk-control); }
+.dk .sp-nums button.on { background: var(--dk-control); }
+.sp-nums small { display: block; overflow: hidden; text-overflow: ellipsis; color: var(--ink-3); font-size: 11.5px; }
+.sp-nums b { display: block; margin-top: 1px; font: 640 19px/1.25 var(--round); letter-spacing: -.02em; color: var(--ink-2); }
+.sp-nums b { position: relative; } .sp-nums b s { display: inline-block; text-decoration: none; }
+.sp-nums b > i { position: absolute; left: 0; top: 0; font-style: normal; white-space: nowrap; } .sp-nums b u { display: inline-block; text-decoration: none; }
+.sp-nums .on small { color: var(--ink); }
+.sp-nums small i { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--hue); vertical-align: 1px; }
+.dk.sp .sp-nums button.on { background: color-mix(in srgb, var(--hue) 17%, transparent); }
+.sp-nums .on b { color: color-mix(in srgb, var(--hue) 78%, var(--ink)); }
+.sp-nums em { font: 540 12px/1 var(--font); letter-spacing: 0; margin-left: 2px; }
+.sp-read { flex: none; height: 18px; margin: 14px 0 8px; font-size: 12px; line-height: 18px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sp-read b { font-weight: 600; color: var(--ink); }
+.sp-in { margin-left: 10px; }
+.sp-in i { display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 50%; vertical-align: 1px; }
+.sp-chart { flex: 1; min-height: 70px; display: flex; align-items: stretch; margin: 0 -2px; border-bottom: 1px solid var(--dk-rule); }
+.dk .sp-chart button { flex: 1 1 0; min-width: 0; height: auto; padding: 0 2px; border-radius: 6px 6px 0 0; align-items: flex-end; background: none; }
+.sp-chart.n7 button, .sp-chart.n8 button { padding: 0 8px; }
+.dk .sp-chart button:hover, .dk .sp-chart button:focus-visible, .dk .sp-chart button.on { background: var(--dk-control); }
+.sp-chart button.off { opacity: .4; }
+.sp-chart button.later { pointer-events: none; }
+.sp-chart button > span { display: flex; flex-direction: column-reverse; gap: 1px; width: 100%; max-width: 34px; border-radius: 4px 4px 0 0; overflow: hidden; transition: height .38s cubic-bezier(.32,.72,0,1); }
+.sp-chart i { display: block; min-height: 1px; transition: opacity .16s; }
+.sp-chart.dim i { opacity: .22; }
+.sp-chart.dim i.lit { opacity: 1; }
+.sp-ticks { flex: none; display: flex; height: 18px; margin: 5px -2px 0; font-size: 11px; line-height: 16px; color: var(--ink-3); }
+.sp-ticks span { flex: 1 1 0; min-width: 0; display: flex; justify-content: center; }
+.sp-ticks u { text-decoration: none; white-space: nowrap; }
+.sp .sp-foot { flex: none; margin: 6px 0 0; font-size: 11.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sp-right { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.sp-dims { align-self: stretch; }
+.dk .sp-dims button { flex: 1 1 auto; padding: 0 6px; }
+.dk .sp-dims .sp-sort { flex: 0 0 auto; margin-left: 4px; color: var(--accent); font-weight: 500; }
+.sp-list { flex: 1; min-height: 0; margin: 8px -8px 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--dk-rule) transparent; overscroll-behavior: contain; }
+.dk .sp-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto 34px; align-items: center; column-gap: 8px; width: 100%; height: auto; padding: 7px 8px 8px; text-align: left; color: var(--ink); }
+.dk .sp-row > .sp-n { grid-column: 2; }
+.dk .sp-row:not(:has(> .client-face, > .av)) > .sp-n { grid-column: 1 / 3; }
+.sp-n { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
+.sp-n b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 540; font-size: 12.5px; }
+.dk .sp-n small { flex: none; color: var(--ink-3); }
+.sp-v { font-size: 12.5px; font-weight: 600; text-align: right; }
+.dk .sp-p { text-align: right; color: var(--ink-3); }
+.sp-bar { grid-column: 1 / -1; height: 3px; margin-top: 6px; border-radius: 2px; background: var(--dk-control); overflow: hidden; }
+.sp-bar i { display: block; height: 100%; border-radius: inherit; transition: width .38s cubic-bezier(.32,.72,0,1); }
+.sp-row.nil { opacity: .62; }
+.sp-row.nil .sp-bar { display: none; }
+.sp-list h4 { margin: 10px 8px 2px; font-size: 11.5px; font-weight: 560; color: var(--ink-3); }
+.sp-list h4:first-child { margin-top: 2px; }
+.dk .sp-job > button { display: flex; justify-content: space-between; gap: 12px; width: 100%; height: auto; padding: 6px 8px; text-align: left; color: var(--ink); }
+.sp-job .sp-n { display: block; flex: 1; }
+.sp-job .sp-n b { display: block; }
+.sp-job small { display: block; margin-top: 1px; }
+.sp-job .bad { font-style: normal; color: var(--dk-danger); }
+.sp-job.open { border-radius: 10px; background: var(--dk-control); }
+.dk .sp-job.open > button { background: none; }
+.sp-job dl { display: grid; grid-template-columns: minmax(38px, auto) minmax(0, 1fr); gap: 4px 10px; margin: 0; padding: 2px 8px 9px; font-size: 12px; line-height: 1.5; }
+.sp-job dt { color: var(--ink-3); }
+.sp-job dd { margin: 0; overflow-wrap: anywhere; }
+.dk .sp-job dd button { padding: 0; height: 22px; color: var(--accent); background: none; }
+.dk .sp-more { width: 100%; margin-top: 4px; }
+.sp-none { display: grid; place-content: center; justify-items: center; gap: 8px; height: 100%; min-height: 90px; color: var(--ink-3); font-size: 12.5px; }
+.sp button:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 80%, transparent); outline-offset: -2px; }
+@container (min-width: 900px) {
+  .sp-main-pad, .dk-main .sp-left, .dk-main .sp-right { font-size: 13px; }
+}
+.dk.sp.dk-main { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 20px 36px; padding: 24px max(28px, calc((100% - 1240px) / 2)) 26px; }
+.dk-main .sp-nums b { font-size: 26px; }
+.dk-main .sp-nums small { font-size: 12.5px; }
+.dk-main .sp-read { margin-top: 22px; font-size: 13px; }
+.dk-main .sp-n b, .dk-main .sp-v { font-size: 13.5px; }
+.dk-main .sp-chart { max-height: 520px; }
+.dk-main .sp-chart button > span { max-width: 46px; }
+body[data-dock]:not([data-dock="top"]) .dk.sp { grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr); gap: 10px; padding: 10px 14px 12px; }
+body[data-dock]:not([data-dock="top"]) .sp-chart { flex: none; height: 92px; }
+body[data-dock]:not([data-dock="top"]) .sp-nums b { font-size: 16px; }
+body[data-dock]:not([data-dock="top"]) .sp-top { height: auto; flex-wrap: wrap; row-gap: 6px; }
+body[data-dock]:not([data-dock="top"]) .sp-chips { order: 3; }
+/* 悬浮窗顶部停靠：指标竖排在左，图在中间，排行在右，和队员页差不多高 */
+body[data-dock="top"] .body.tab-spend { height: min(292px, var(--ph)); }
+body[data-dock="top"] .dk.sp { grid-template: 28px minmax(0, 1fr) / minmax(0, 1.75fr) minmax(0, 1fr); gap: 12px 26px; padding: 12px 18px 16px; }
+body[data-dock="top"] .sp-top { grid-column: 1; }
+body[data-dock="top"] .sp-right { grid-column: 2; grid-row: 1 / -1; }
+body[data-dock="top"] .sp-left { display: grid; grid-template: 18px minmax(0, 1fr) 16px auto / 158px minmax(0, 1fr); column-gap: 24px; }
+body[data-dock="top"] .sp-nums { grid-row: 1 / -1; display: flex; flex-direction: column; justify-content: space-between; gap: 4px; margin: 0 0 0 -8px; }
+body[data-dock="top"] .dk .sp-nums button, body[data-dock="top"] .dk.sp .sp-nums button { flex: 1; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 10px; border-radius: 10px; }
+body[data-dock="top"] .sp-nums b { margin: 0; font-size: 16px; }
+body[data-dock="top"] .sp-nums em { font-size: 11px; }
+body[data-dock="top"] .sp-read { margin: 0; }
+body[data-dock="top"] .sp-chart { min-height: 0; margin-top: 10px; }
+body[data-dock="top"] .sp-ticks { height: 16px; margin-top: 2px; }
+body[data-dock="top"] .sp .sp-foot, body[data-dock="top"] .sp-foot { margin-top: 2px; font-size: 11px; line-height: 15px; }
+body[data-dock="top"] .sp-list { margin-top: 6px; padding-bottom: 14px; -webkit-mask-image: linear-gradient(#000 calc(100% - 26px), transparent); mask-image: linear-gradient(#000 calc(100% - 26px), transparent); }
+body[data-dock="top"] .dk .sp-row, body[data-dock="top"] .dk.sp .sp-row { padding: 7px 8px 8px; }
+body[data-dock="top"] .sp-bar { height: 4px; margin-top: 6px; }
+@media (max-width: 760px) {
+  body:not([data-dock]) .dk.sp { display: block; overflow: auto; padding: 16px; }
+  body:not([data-dock]) .sp-top { height: auto; flex-wrap: wrap; margin-bottom: 14px; }
+  body:not([data-dock]) .sp-chart { height: 180px; }
+  body:not([data-dock]) .sp-right { margin-top: 20px; }
+  body:not([data-dock]) .sp-nums { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (prefers-reduced-motion: reduce) { .sp * { transition: none !important; } }

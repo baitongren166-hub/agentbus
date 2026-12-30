@@ -19,7 +19,7 @@ from pathlib import Path
 H = os.path.expanduser
 CACHE = Path(H("~/.agentbus/brains.json"))
 ORDER = ["disabled", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
-EFFORT_NAME = {"minimal": "极简", "none": "关", "disabled": "关", "low": "低", "medium": "中", "high": "高", "xhigh": "超高", "max": "极限", "ultra": "满血"}
+EFFORT_NAME = {"minimal": "极简", "none": "关", "disabled": "关", "low": "低", "medium": "中", "high": "高", "xhigh": "超高", "max": "极限", "ultra": "满血", "persistent": "持久"}
 
 
 def _sort(efforts):

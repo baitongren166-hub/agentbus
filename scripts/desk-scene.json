@@ -1,0 +1,194 @@
+{
+  "recent": [],
+  "batches": [],
+  "project": "样例项目",
+  "project_key": "样例项目",
+  "batch": "第 03 批",
+  "projects": [
+    "样例项目"
+  ],
+  "own_lineup": true,
+  "lead": null,
+  "agents": [
+    {
+      "active_via": [
+        "bus"
+      ],
+      "open_via": [],
+      "foreground": false,
+      "client_label": "派活",
+      "id": "codex",
+      "name": "GPT",
+      "abbr": "G",
+      "vendor": "OpenAI",
+      "desc": "Codex CLI，可操控电脑、生图",
+      "color": "#8b7fd6",
+      "sprite": "gpt.png",
+      "billing": "codex",
+      "installed": true,
+      "state": "working",
+      "place": "lounge",
+      "jobs": {},
+      "direct": false,
+      "char": "assets/art/v2/char-gpt.png?v=1794403676",
+      "quota_text": "体力 —",
+      "meter": {
+        "kind": "none",
+        "main": "读取中…"
+      },
+      "sealed": false,
+      "clone_of": null,
+      "caps": [
+        "computer",
+        "browser",
+        "image",
+        "files",
+        "code",
+        "web",
+        "vision"
+      ],
+      "api": false,
+      "generic": false,
+      "provider_name": null,
+      "brand": null,
+      "cloneable": true
+    },
+    {
+      "active_via": [],
+      "open_via": [],
+      "foreground": false,
+      "client_label": "",
+      "id": "opencode",
+      "name": "opencode",
+      "abbr": "O",
+      "vendor": "DeepSeek",
+      "desc": "opencode + DeepSeek，带电脑操控插件",
+      "color": "#4f9a6a",
+      "sprite": "opencode.png",
+      "billing": "deepseek",
+      "installed": true,
+      "state": "off",
+      "place": "lounge",
+      "jobs": {},
+      "direct": false,
+      "char": "assets/art/v2/char-opencode.png?v=1797577274",
+      "quota_text": "金币 —",
+      "meter": {
+        "kind": "none",
+        "main": "读取中…"
+      },
+      "sealed": false,
+      "clone_of": null,
+      "caps": [
+        "computer",
+        "files",
+        "code",
+        "cheap"
+      ],
+      "api": false,
+      "generic": false,
+      "provider_name": null,
+      "brand": null,
+      "cloneable": true
+    },
+    {
+      "active_via": [],
+      "open_via": [],
+      "foreground": false,
+      "client_label": "",
+      "id": "zcode",
+      "name": "zcode",
+      "abbr": "Z",
+      "vendor": "智谱 / DeepSeek",
+      "desc": "ZCode CLI，当前默认模型 DeepSeek",
+      "color": "#3f7fd0",
+      "sprite": "zcode.png",
+      "billing": "deepseek",
+      "installed": true,
+      "state": "off",
+      "place": "lounge",
+      "jobs": {},
+      "direct": false,
+      "char": "assets/art/v2/char-zcode.png?v=1794490065",
+      "quota_text": "金币 —",
+      "meter": {
+        "kind": "none",
+        "main": "读取中…"
+      },
+      "sealed": false,
+      "clone_of": null,
+      "caps": [
+        "computer",
+        "files",
+        "code",
+        "cheap"
+      ],
+      "api": false,
+      "generic": false,
+      "provider_name": null,
+      "brand": null,
+      "cloneable": true
+    },
+    {
+      "active_via": [],
+      "open_via": [],
+      "foreground": false,
+      "client_label": "",
+      "id": "codebuddy",
+      "name": "WorkBuddy",
+      "abbr": "WB",
+      "vendor": "腾讯",
+      "desc": "CodeBuddy Code CLI（WorkBuddy 同源），需要另装",
+      "color": "#14b8a6",
+      "sprite": null,
+      "billing": "none",
+      "installed": true,
+      "state": "off",
+      "place": "lounge",
+      "jobs": {},
+      "direct": false,
+      "char": "assets/art/v2/char-codebuddy.png?v=1794490065",
+      "quota_text": "",
+      "meter": {
+        "kind": "none",
+        "main": "读取中…"
+      },
+      "sealed": false,
+      "clone_of": null,
+      "caps": [
+        "files",
+        "code",
+        "cn"
+      ],
+      "api": false,
+      "generic": false,
+      "provider_name": null,
+      "brand": null,
+      "cloneable": true
+    }
+  ],
+  "packs": [],
+  "pack_mounts": [],
+  "scheduler": {},
+  "hello": {},
+  "update": null,
+  "chat_rev": 0,
+  "away": {},
+  "join_ask": [],
+  "platform": {
+    "os": "mac",
+    "keystore": "钥匙串",
+    "files": "访达"
+  },
+  "board": [],
+  "bill": {
+    "records": [],
+    "per_agent": [],
+    "total_cny": 0
+  },
+  "bill_all": {
+    "records": [],
+    "per_agent": [],
+    "total_cny": 0
+  }
+}

@@ -32,6 +32,10 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import jobguard
+import routing
+import desk
+import streams
 import quota  # noqa: E402
 from catalog import CATEGORIES, LEVELS  # noqa: E402
 from config import (CLAUDE_SEALED, HOME, URL, DISPATCH_RULE, update_json, agents_dict, bill, dispatch_backend, doubao_cli_cmd, installed, ledger_add, ledger_read, load_config,  # noqa: E402
@@ -45,12 +49,13 @@ def conv_id():
     """协同会话：哪一个主位窗口在派活。Claude 每个对话有自己的 CLAUDE_CODE_SESSION_ID；
     agentbus 派出去的 agent 再派活时会带上 AGENTBUS_CONV，归到同一个协同会话。"""
     e = os.environ
-    return e.get("AGENTBUS_CONV") or e.get("CLAUDE_CODE_SESSION_ID") or e.get("CODEX_THREAD_ID") or e.get("CODEX_SESSION_ID") or ""
+    return e.get("AGENTBUS_CONV") or e.get("ANTIGRAVITY_CONVERSATION_ID") or e.get("AGY_SESSION_ID") or e.get("CODEX_THREAD_ID") or e.get("CODEX_SESSION_ID") or ""
 
 
 def sess_key(agent_id, conv):
-    # 同一个 agent 在不同窗口里各续各的会话；没有窗口信息时退回老规矩（按 agent）
-    return f"{agent_id}@{conv[:12]}" if conv else agent_id
+    # 同一个项目里给同一个 agent 派活，就接着它上次的会话——换主位窗口、换主位都一样（sessions.json 本来就按项目放）。
+    # 要不要开新会话由派活的人判断（--new）。飞书话题、聊天室这类独立窗口还是各续各的。
+    return f"{agent_id}@{conv[:12]}" if conv and (conv.startswith(("fs-", "chat-")) or _topic_window()) else agent_id
 
 
 def short_title(task, limit=26):
@@ -104,26 +109,24 @@ def _read_text(p):
         return ""
 
 
-def build_prompt(agent, name, root, bus, task, sender, pb_block=""):
+def build_prompt(agent, name, root, bus, task, sender, shared_block="", *, batch=None):
     parts = [f"# 你是 {agent}，在「{name}」项目里接活，派活的是 {sender}"]
     for f in (bus / "brief.md", bus / "roles" / f"{agent}.md"):
         if f.exists():
             parts.append(f.read_text("utf-8").strip())
-    if pb_block:
-        parts.append(pb_block)
-    unread = inbox(bus, agent, mark=True)
-    if unread:
-        parts.append("## 给你的留言\n" + "\n".join(f"- [{m['t']}] {m['frm']}：{m['text']}" for m in unread))
-    others = "、".join(a for a, v in agents_dict().items() if a != agent and v.get("run"))
-    import playbook as _pb
-    pb_on = (bus / "playbook" / "manifest.json").exists() and _pb.equip_of(load_config(), name)["enabled"]
-    lesson_hint = ("\n- 干活中发现以后值得照做的经验（踩过的坑、主人新定的规矩）：`agentbus lesson propose \"一句话经验\" --tags 岗位 --from "
-                   + agent + "`，主人在「经验」页采纳后才会生效") if pb_on else ""
+    from config import project_brief
+    if pbrief := project_brief(root,agent=agent,batch=batch):
+        parts.append(pbrief)
+    if shared_block:
+        parts.append(shared_block)
+    members = agents_dict()
+    others = "、".join(a for a, v in members.items() if v.get("run") and not routing.reason(a, agent, members) and not routing.reason(a, sender, members))
     parts.append(f"""## 协作方式
 - 项目目录：{root}
-- 卡住了、要别人拍板，或者想把一块杂活转给别的 agent：`agentbus ask <agent> "..."`（agent 可选：{others}）；只留言不等回复：`agentbus post <agent> "..." --from {agent}`
+- 卡住了、要别人拍板，或者想把一块杂活转给别的 agent：`agentbus ask <agent> "..."`（agent 可选：{others}）
 - 派活方式：{DISPATCH_RULE}
-- 要用户本人做的事（登录、付款、手机实拍）不要硬做，在最终回复里写清楚{lesson_hint}
+- 要用户本人做的事（登录、付款、手机实拍）不要硬做，在最终回复里写清楚
+- 文件交付时运行 agentbus submit 相对路径… 登记项目内产物，提交不等于通过验收。\n- 收工前自检：你这单启动过的后台进程（录屏、投屏、转码、预览服务、浏览器、模拟器等）逐个确认已退出，没退的按你启动时记下的进程号停掉；别人的、分不清是谁的不要动。停不掉的在最终回复里写明进程名和进程号
 - 最终回复只写：做了什么、产出文件的完整路径、没做完/有疑问的地方。不要客套""")
     parts.append("## 这次的任务\n" + task)
     return "\n\n".join(parts)
@@ -196,10 +199,28 @@ def _group_cpu(pgid):
     return total
 
 
-def _own_log_probe(kind, session):
+PEEK_MAX = 256 * 1024  # 报错指纹每轮最多读这么多新输出
+
+
+def _peek(f, path, offset, size):
+    """读执行器正在写的输出文件里 offset 起的新内容，不动它的写入位置（执行器和这里共用同一个打开的文件）。
+    Windows 没有 pread：有路径的另开一个只读句柄读，没路径的（临时文件）就不读。"""
+    size = min(size, PEEK_MAX)
+    if hasattr(os, "pread"):
+        return os.pread(f.fileno(), size, offset)
+    if not path:
+        return b""
+    with open(path, "rb") as g:
+        g.seek(offset)
+        return g.read(size)
+
+
+def _own_log_probe(kind, session, env=None):
     """返回一个函数：这次派活自己的会话日志最近一次更新的时间（没有就 0）。"""
     import glob
     pattern = ACTIVITY_LOGS.get(kind)
+    if kind == "codex" and (env or {}).get("CODEX_HOME"):
+        pattern = os.path.join(glob.escape(env["CODEX_HOME"]),"sessions","*","*","*","rollout-*.jsonl")
     if not pattern or not session:
         none = lambda: 0  # noqa: E731
         none.mine = set()
@@ -258,6 +279,20 @@ def cli_result(result, kind=None):
 _CUR = {}  # 这次派活的 running 记录路径（_run 往里登记执行器进程）
 
 
+def _topic_window():
+    return bool(os.environ.get("AGENTBUS_WINDOW") and os.environ.get("AGENTBUS_FEISHU"))
+
+
+def _remember_session(path, key, sid):
+    update_json(path, lambda sessions: sessions.update({key: sid}))
+
+
+def _bind_topic_session(sid):
+    binding = _CUR.get("topic_binding")
+    if binding and sid:
+        _remember_session(*binding, sid)
+
+
 def _sigterm(*_):
     raise KeyboardInterrupt  # 被喊停（SIGTERM）：走和 Ctrl+C 一样的收尾，停掉执行器、写“被停掉了”的回复
 
@@ -287,16 +322,25 @@ def _run(kind, cmd, input=None, cwd=None, env=None, capture_output=True, text=Tr
         if e.filename == cmd[0]:
             raise DispatchBlocked("cli_unavailable", str(e)) from e
         raise
+    guard = None
     try:  # 从起进程那一刻就在保护里：登记途中被喊停也会把执行器整组停掉
         if _CUR.get("running"):  # 登记实际执行器的进程组：停止时连它一起停（它和外层不在同一组）
             try:
-                rec = update_json(_CUR["running"], lambda row: row.update(worker=p.pid, logs=[], session=session, out_offset=start_at))
+                store = Path(env["CODEX_HOME"]).name if kind=="codex" and (env or {}).get("AGENTBUS_CODEX_WORKER") else None
+                rec = update_json(_CUR["running"], lambda row: row.update(worker=p.pid, worker_birth=jobguard.birth(p.pid),
+                    turn=None, logs=[], session=session, out_offset=start_at, codex_worker=store,
+                    session_ready=False if kind=="zcode" else None))
+                if jobguard.MAC:
+                    guard = jobguard.Guard(dict(rec, _file=str(_CUR["running"])))
                 if rec.get("cancel"):  # 登记前主人已经点了停止
                     raise KeyboardInterrupt
             except OSError:
                 pass
     except BaseException:
-        pf.kill_tree(p)
+        if guard:
+            guard.stop({})
+        else:
+            pf.kill_tree(p)
         p.wait()
         raise
     if input is not None:  # 另开线程写提示：执行器暂时不读 stdin 时也不会卡住，看门狗照常计时
@@ -311,25 +355,60 @@ def _run(kind, cmd, input=None, cwd=None, env=None, capture_output=True, text=Tr
         threading.Thread(target=feed, daemon=True).start()
     last, sizes = time.time(), (start_at, 0)
     bound_session = session
-    own_log = _own_log_probe(kind, session)
+    own_log = _own_log_probe(kind, session, env)
     logged = set()
     limit = idle_min * 60  # 起步时限，下面按这单的实际节奏放宽
     cpu, cpu_t = None, 0.0
+    import health
+    work_id=_CUR.get("work_id")
+    reader=streams.Reader(kind)
+    prefix=__import__("uuid").uuid4().hex[:8]+"."
+    errors, read_to = health.ErrorWatch(work_id), [start_at, 0]  # 报错指纹：标准输出只认错误事件，错误输出整行都看
     try:
-        while p.poll() is None:
-            time.sleep(2 if time.time() - last < 60 else 10)
-            if p.poll() is not None:
-                break
-            prev = last
+        while True:
+            if p.poll() is None:
+                delay = 0.45 if time.time()-last<60 else 1.5
+                if guard:
+                    guard.wait(p,delay)
+                else:
+                    time.sleep(delay)
+            exited=p.poll() is not None
+            prev=last
             now_sizes = (os.fstat(out.fileno()).st_size, os.fstat(err.fileno()).st_size)
+            for i,(f,path) in enumerate(((out,live),(err,None))):
+                while read_to[i]<now_sizes[i] or exited:
+                    chunk=_peek(f,path,read_to[i],now_sizes[i]-read_to[i]) if read_to[i]<now_sizes[i] else b""
+                    read_to[i]+=len(chunk)
+                    end=exited and read_to[i]>=now_sizes[i]
+                    if work_id:
+                        if kind=="zcode" and chunk and _CUR.get("running"):
+                            state=load_json(_CUR["running"],{})
+                            reader.interrupted=bool(state.get("stop") or state.get("interrupt"))
+                        events=list(reader.feed(chunk,err=bool(i),end=end))
+                        if kind=="zcode" and reader.session and _CUR.get("running") and not reader.bound:
+                            if not session or session==reader.session:
+                                bound_session=reader.session
+                                update_json(_CUR["running"],lambda row: row.update(session=bound_session,session_ready=True))
+                                own_log=_own_log_probe(kind,bound_session,env)
+                                _bind_topic_session(bound_session)
+                                reader.bound=True
+                                if session:
+                                    desk.annotate(work_id,"control","已接回 ZCode 原会话")
+                        desk.ingest(work_id,events,prefix)
+                    errors.feed(i,chunk.decode("utf-8","replace")+("\n" if end else ""),structured_only=i==0)
+                    if not chunk or end:
+                        break
+            if exited:
+                break
             if now_sizes != sizes:
-                if not bound_session and live and kind in ACTIVITY_LOGS and now_sizes[0] > sizes[0]:
+                if not bound_session and live and (kind in ACTIVITY_LOGS or _CUR.get("topic_binding")) and now_sizes[0] > sizes[0]:
                     from jobs import session_of
                     bound_session = session_of({"out": str(live), "kind": kind, "out_offset": start_at})
                     if bound_session:
-                        own_log = _own_log_probe(kind, bound_session)
+                        own_log = _own_log_probe(kind, bound_session, env)
                         if _CUR.get("running"):
                             update_json(_CUR["running"], lambda row: row.update(session=bound_session))
+                        _bind_topic_session(bound_session)
                 sizes, last = now_sizes, time.time()
             last = max(last, own_log())
             if own_log.mine - logged and _CUR.get("running"):  # 找到了它这单自己的会话日志：登记上，界面从这里读过程
@@ -348,8 +427,29 @@ def _run(kind, cmd, input=None, cwd=None, env=None, capture_output=True, text=Tr
             if time.time() - last > limit:
                 raise Stalled(f"{max(1, round((time.time() - last) / 60))} 分钟没有任何动静（新输出、会话日志、CPU 都没变）")
     except BaseException:  # 卡住、被喊停、任何意外：先把执行器整组停掉再往外抛，不留野进程
-        pf.kill_tree(p)
-        p.wait()
+        import jobs
+        sid = bound_session or (jobs.session_of({"out": str(live), "kind": kind, "out_offset": start_at, "session": session}) if live else session)
+        stopped = _CUR.get("running") and load_json(_CUR["running"], {}).get("stop")
+        if p.poll() is not None:
+            pass
+        elif guard:
+            # 悬浮窗停单由服务统一收尾，避免两次中止。手动中断、看门狗和服务意外退出也有本地兜底。
+            if stopped:
+                try:
+                    p.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    guard.stop({})
+            else:
+                guard.stop({})
+                jobs.abort_session(kind, sid)
+            p.poll()
+        else:
+            jobs.abort_session(kind, sid)
+            tree = pf.descendants([p.pid])
+            pf.kill_tree(p)
+            p.wait()
+            pf.kill_pids(tree, grace=1)
+            pf.kill_tagged((env or {}).get("AGENTBUS_RUN"), grace=1)
         out.close()
         err.close()
         raise
@@ -358,10 +458,16 @@ def _run(kind, cmd, input=None, cwd=None, env=None, capture_output=True, text=Tr
     res = subprocess.CompletedProcess(cmd, p.returncode, out.read(), err.read())
     out.close()
     err.close()
+    if _CUR.get("running") and load_json(_CUR["running"],{}).get("interrupt"):
+        return res
     return cli_result(res, kind)
 
 
-def _run_doubao(root, prompt, session, run_file, env):
+def _utf16_title(title):
+    return title.encode("utf-16-le")[:40].decode("utf-16-le", errors="ignore").rstrip()
+
+
+def _run_doubao(root, prompt, session, run_file, env, title=""):
     """先拿到受理回执，再按会话和任务 ID 等待，避免超时后重复提交。"""
     import pf
     cmd = doubao_cli_cmd()
@@ -370,6 +476,16 @@ def _run_doubao(root, prompt, session, run_file, env):
     env = dict(env, DOUBAO_CLI_DISABLE_AUTO_UPDATE="1")
     prefix = [*cmd, "sessions"]
     submit = [*prefix, "send", session] if session else [*prefix, "create", "--mode", "work"]
+    if title and not session:
+        try:
+            projects = _run("doubao", [*cmd, "projects", "list", "--timeout", "15", "--json"], cwd=root, env=env)
+            payload = load_json_str(projects.stdout)
+            rows = payload.get("projects") or [] if projects.returncode == 0 and isinstance(payload, dict) else []
+            ids = {p["id"] for p in rows if isinstance(p, dict) and p.get("name") == root.name and p.get("id")}
+            if len(ids) == 1:
+                submit += ["--project", next(iter(ids))]
+        except (Stalled, OSError):
+            pass  # 查项目失败时仍可在豆包最近会话里继续。
     submit += ["--runtime", "cloud", "--timeout", "60", "--json"]
     if len(prompt.encode("utf-8")) > min(pf.ARG_LIMIT, 100_000):
         attachment = run_file.with_suffix(".prompt.md")
@@ -404,9 +520,19 @@ def _run_doubao(root, prompt, session, run_file, env):
         if receipt.get("error") == "login_required" or "login is required" in error.lower():
             error = "请在 AgentBus 队员页打开「登录豆包 Headless」，用手机豆包扫码。"
         return f"（豆包没接上：{error or '未取得任务回执，请先核对豆包里的任务状态。'}）", session, "\n".join(log), None
+    if session and sid != session:
+        return "（豆包出错：返回了不同的会话 ID，请在豆包核对已受理的任务。）", session, "\n".join(log), None
 
+    _bind_topic_session(sid)
     if _CUR.get("running"):
         update_json(_CUR["running"], lambda current: current.update(session=sid, doubao_run=turn))
+    if title and not session:
+        try:
+            renamed, _ = call([*prefix, "rename", sid, _utf16_title(title), "--timeout", "15", "--json"], sid)
+            if renamed.get("verified") is not True:
+                print("[agentbus] 豆包会话标题未确认，接手时可用会话 ID 核对。", file=sys.stderr, flush=True)
+        except (DispatchBlocked, Stalled, OSError):
+            print("[agentbus] 豆包会话改名暂未完成，继续等待原任务。", file=sys.stderr, flush=True)
     try:
         result, error = call([*prefix, "wait", sid, "--run", turn, "--timeout", "900", "--json"], sid)
     except Stalled:
@@ -424,15 +550,65 @@ def _run_doubao(root, prompt, session, run_file, env):
     return text, sid, "\n".join(log), None
 
 
+def _codex_mcp_flags(env):
+    import codex_workers
+    flags = codex_workers.flags(env)
+    codex_home = Path(env.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+    if (env.get("AGENTBUS_DESK_ID") or env.get("AGENTBUS_HEADLESS")) and "[mcp_servers.agentbus]" in _read_text(codex_home / "config.toml"):
+        # Codex 起 MCP 时显式传话题路由，派活与回音才会归到这一个窗口。
+        for k in ("AGENTBUS_CONV","AGENTBUS_CODEX_WORKER","AGENTBUS_HEADLESS","AGENTBUS_FEISHU","AGENTBUS_SELF","AGENTBUS_DESK_ID","AGENTBUS_DEPTH","AGENTBUS_CHAIN","AGENTBUS_PORT","AGENTBUS_HOME"):
+            if env.get(k):
+                flags += ["-c", f"mcp_servers.agentbus.env.{k}={json.dumps(env[k])}"]
+    return flags
+
+
+def _codex_result(p, sid, text=""):
+    tok, errs, failed = {"input": 0, "output": 0, "cache": 0}, [], False
+    for ev in _events(p.stdout):
+        typ = ev.get("type")
+        if typ == "thread.started":
+            sid = ev.get("thread_id") or sid
+        elif typ in ("error", "turn.failed"):
+            failed = failed or typ == "turn.failed"
+            er = ev.get("error") if isinstance(ev.get("error"), dict) else {}
+            errs.append(er.get("message") or ev.get("message") or str(ev)[:200])
+        elif typ == "turn.completed":
+            text = ev.get("reply", text).strip()
+            u = ev.get("usage") or {}
+            tok["input"] += u.get("input_tokens", 0)
+            tok["cache"] += u.get("cached_input_tokens", 0)
+            tok["output"] += u.get("output_tokens", 0)
+    if failed or p.returncode or (not text and errs):
+        detail = "；".join(dict.fromkeys(errs)) or p.stderr.strip() or f"退出码 {p.returncode}"
+        return f"（codex 出错：{detail[:600]}）", sid, p.stdout, tok
+    return text or f"（codex 没有回复，退出码 {p.returncode}）\n{p.stderr[-2000:]}", sid, p.stdout, tok
+
+
+def _dsh_headless():
+    import pf
+    bundled = Path("/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh")
+    candidates = [pf.which("dsh"), str(bundled) if sys.platform == "darwin" and bundled.is_file() else None]
+    for exe in filter(None, candidates):
+        try:
+            help_text = subprocess.run([exe, "headless", "--help"], capture_output=True, text=True, timeout=8)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if help_text.returncode == 0 and "--session-id" in help_text.stdout and "--json" in help_text.stdout:
+            return exe
+    return None
+
+
 def run_agent(agent_id, a, root, prompt, session, run_file):
     """跑一次 agent，返回 (回复文本, 新会话 id, 原始输出, token 用量)。"""
     if sealed(a) or sealed(agent_id):
         raise DispatchBlocked("sealed", CLAUDE_SEALED)
     import brains
-    brain = brains.chosen(load_config(), agent_id)  # 主人给这个队员（分身）选的模型和思考强度——每次开工现读，战备里改了下一单就生效
+    brain = brains.chosen(load_config(_CUR.get("project")), agent_id)  # 主人给这个队员（分身）选的模型和思考强度——每次开工现读，战备里改了下一单就生效
     used = " ".join(x for x in (brain.get("model"), brain.get("effort") and f"强度 {brain['effort']}") if x) or "它自己的默认"
     if brain and a["run"] in ("dsh", "doubao", "generic", "codebuddy") and not brains.generic_flags(a.get("bin") or "", brain):
         used = "它自己的默认（它的命令行不支持换模型）"
+    if "claude" in str(brain.get("model") or "").casefold():
+        raise DispatchBlocked("sealed",CLAUDE_SEALED)
     if _CUR.get("brain") != used:
         _CUR["brain"] = used
         print(f"[agentbus] {a['name']} 这单用：{used}（战备里选的）", file=sys.stderr, flush=True)
@@ -441,8 +617,15 @@ def run_agent(agent_id, a, root, prompt, session, run_file):
                 update_json(_CUR["running"], lambda row: row.update(brain=used))
             except OSError:
                 pass
-    env = dict(os.environ, PWD=str(root), AGENTBUS_SELF=agent_id, AGENTBUS_DEPTH=str(int(os.environ.get("AGENTBUS_DEPTH", "0")) + 1), AGENTBUS_CONV=conv_id())
+    guard = str(HOME / "guard")  # 锁死 Claude：派出去的 agent 调 claude 命令会被 guard/claude 拦下
+    env = dict(os.environ, PATH=guard + os.pathsep + os.environ.get("PATH", ""), PWD=str(root), AGENTBUS_SELF=agent_id, AGENTBUS_CHAIN=routing.extend_chain(_CUR.get("sender") or routing.actor()), AGENTBUS_DEPTH=str(int(os.environ.get("AGENTBUS_DEPTH", "0")) + 1), AGENTBUS_CONV=conv_id(),
+               AGENTBUS_DESK_ID=_CUR.get("work_id",""), AGENTBUS_RUN=run_file.name)  # 这单的标记：停单时按它找齐这单起的全部进程（setsid / nohup 出去的也跟着带）
+    topic = _topic_window()
+    title = env.pop("AGENTBUS_TOPIC_TITLE", "") if topic else ""
     env.pop("AGENTBUS_HEADLESS", None)
+    env.pop("AGENTBUS_PARENT_JOB",None)
+    env.pop("AGENTBUS_QUEUE_TOKEN",None)
+    env.pop("AGENTBUS_JOB",None)
     if env.pop("AGENTBUS_WINDOW", None):  # 无头窗口是主位不是队员：层数不加，接入握手时按无头的规矩给它说怎么等回音
         env.update(AGENTBUS_DEPTH=os.environ.get("AGENTBUS_DEPTH", "0"), AGENTBUS_HEADLESS="1")
     kind = a["run"]
@@ -454,40 +637,37 @@ def run_agent(agent_id, a, root, prompt, session, run_file):
         pf_file.write_text(prompt, "utf-8")
         prompt = f"完整任务书在 {pf_file}，先完整读一遍，再按里面的要求开工。"
     if kind == "codex":
+        import codex_workers
+        if not topic and not env.get("AGENTBUS_HEADLESS"):
+            try:
+                codex_workers.prepare(env,session=session,root=root,agent=agent_id,project=_CUR.get("project"))
+            except (OSError,ValueError,RuntimeError) as err:
+                raise DispatchBlocked("codex_storage",f"Codex 队员存储不可用，未使用桌面会话。{err}") from err
+        if topic or (_CUR.get("work_id") and load_config(_CUR.get("project")).get("live_steer",True)):
+            cmd = [sys.executable]
+            if not getattr(sys, "frozen", False):
+                cmd += [str(Path(__file__).with_name("entry.py"))]
+            cmd += ["codex-thread"]
+            request = {"cmd": pf.resolve(["codex", "app-server", *_codex_mcp_flags(env)]),
+                       "root": str(Path(root).resolve()), "prompt": prompt, "session": session,
+                       "title": title, "model": brain.get("model"), "effort": brain.get("effort"),
+                       "live_file":str(_CUR["running"]) if _CUR.get("work_id") else None, "topic":topic}
+            p = _run(kind, cmd, input=json.dumps(request), cwd=root, env=env, session=session)
+            return _codex_result(p, session)
         out = run_file.with_suffix(".last.md")
         if out.exists():
             # 每轮输出用独立文件，避免失败时读取上一轮回复。
             import uuid
             out = run_file.with_suffix(f".{uuid.uuid4().hex[:8]}.last.md")
         base = ["--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "--json", "-o", str(out)] + brains.flags("codex", brain)
-        if env.get("AGENTBUS_HEADLESS") and "[mcp_servers.agentbus]" in _read_text(Path.home() / ".codex" / "config.toml"):
-            # Codex 起 MCP 时不传父进程的环境变量：把窗口的会话编号交给 agentbus 的 MCP，它派的活和回音才认得是这个窗口
-            for k in ("AGENTBUS_CONV", "AGENTBUS_HEADLESS", "AGENTBUS_FEISHU", "AGENTBUS_SELF"):
-                if env.get(k):
-                    base += ["-c", f"mcp_servers.agentbus.env.{k}={json.dumps(env[k])}"]
+        base += _codex_mcp_flags(env)
         cmd = ["codex", "exec", "resume", session, *base, "-"] if session else ["codex", "exec", *base, "-"]
         p = _run(kind, cmd, input=prompt, cwd=root, env=env, capture_output=True, text=True, session=session)
-        sid, tok, errs = session, {"input": 0, "output": 0, "cache": 0}, []
-        failed = False
-        for ev in _events(p.stdout):
-            failed = failed or ev.get("type") == "turn.failed"
-            if ev.get("type") in ("error", "turn.failed"):  # 额度、网络、工具被拦这类：把原因带回给主位
-                er = ev.get("error") if isinstance(ev.get("error"), dict) else {}
-                errs.append(er.get("message") or ev.get("message") or str(ev)[:200])
-            if ev.get("type") == "thread.started":
-                sid = ev.get("thread_id") or sid
-            u = ev.get("usage") if ev.get("type") == "turn.completed" else None
-            if u:
-                tok["input"] += u.get("input_tokens", 0)
-                tok["cache"] += u.get("cached_input_tokens", 0)
-                tok["output"] += u.get("output_tokens", 0)
         text = out.read_text("utf-8").strip() if out.exists() else ""
-        if failed or p.returncode or (not text and errs):
-            detail = "；".join(dict.fromkeys(errs)) or (p.stderr or "").strip() or f"退出码 {p.returncode}"
-            return f"（codex 出错：{detail[:600]}）", sid, p.stdout, tok
-        if text and out != run_file.with_suffix(".last.md"):
+        result = _codex_result(p, session, text)
+        if text and result[0] == text and out != run_file.with_suffix(".last.md"):
             out.replace(run_file.with_suffix(".last.md"))
-        return text or f"（codex 没有回复，退出码 {p.returncode}）\n{p.stderr[-2000:]}", sid, p.stdout, tok
+        return result
     if kind == "agy":  # 反重力 CLI：-p 单次执行，stream-json 边跑边吐每一步（init 带会话号，最后一条 result 和 json 格式的结果一样）
         cmd = ["agy", "-p", prompt, "--output-format", "stream-json", "--dangerously-skip-permissions"] + brains.flags("agy", brain)
         if session:
@@ -514,10 +694,23 @@ def run_agent(agent_id, a, root, prompt, session, run_file):
         model = brains.opencode_model(brain, os.environ.get("AGENTBUS_DEEPSEEK_MODEL", "deepseek/deepseek-flash"))
         cmd = ["opencode", "run", "-m", model, "--format", "json", "--auto"]
         if session:
+            if topic:
+                # run --session 在找不到 ID 时会创建会话。先在同一个后台校验 ID。
+                from urllib.parse import quote
+                check = _run(kind, ["opencode", "api", "GET", f"/api/session/{quote(session, safe='')}"],
+                             cwd=root, env=env, session=session)
+                payload = load_json_str(check.stdout)
+                info = (payload.get("data") or {}) if isinstance(payload, dict) else {}
+                if check.returncode or info.get("id") != session or (info.get("time") or {}).get("archived"):
+                    return "（OpenCode 没接上：原会话不存在、已归档或后台不可用。）", session, "", None
             cmd += ["--session", session]
+        elif title:
+            cmd += ["--title", title]
         p = _run(kind, cmd + [prompt], cwd=root, env=env, capture_output=True, text=True, session=session)
         sid, texts, tok, errs = session, [], {"input": 0, "output": 0, "cache": 0}, []
         for ev in _events(p.stdout):
+            if topic and session and ev.get("sessionID") not in (None, session):
+                return "（OpenCode 出错：后台返回了不同的会话 ID。）", session, p.stdout, None
             sid = ev.get("sessionID") or sid
             if ev.get("type") == "error":  # 比如模型下线：provider.no-route
                 er = ev.get("error") or {}
@@ -536,27 +729,71 @@ def run_agent(agent_id, a, root, prompt, session, run_file):
         return text or f"（opencode 没有回复，退出码 {p.returncode}）\n{p.stderr[-2000:]}", sid, p.stdout, tok
     if kind == "zcode":
         # zcode 没有 --model：主人在 agentbus 里选了模型的话，开工那几秒临时换它的默认模型（brains.zcode_brain）
-        cmd = ["zcode", "-p", prompt, "--cwd", str(root), "--json", "--mode", "yolo"]
-        if session:
-            cmd += ["--resume", session]
+        cmd=[sys.executable]
+        if not getattr(sys,"frozen",False):
+            cmd.append(str(Path(__file__).with_name("entry.py")))
+        cmd.append("zcode-stream")
+        body=json.dumps(dict(prompt=prompt,root=str(root),session=session),ensure_ascii=False)
         with brains.zcode_brain(brain):
-            p = _run(kind, cmd, cwd=root, env=env, capture_output=True, text=True, session=session)
-        whole = load_json_str(p.stdout)  # --json 输出是一整个 JSON：{sessionId, response, usage, ...}
-        if isinstance(whole, dict) and whole.get("response"):
-            u = whole.get("usage") or {}
-            tok = {"input": u.get("inputTokens", 0) - u.get("cacheReadTokens", 0), "output": u.get("outputTokens", 0),
-                   "cache": u.get("cacheReadTokens", 0)}
-            return str(whole["response"]).strip(), whole.get("sessionId") or session, p.stdout, tok
-        return (p.stdout.strip()[-3000:] or f"（zcode 没有回复，退出码 {p.returncode}）\n{p.stderr[-2000:]}"), session, p.stdout, None
+            p=_run(kind,cmd,input=body,cwd=root,env=env,session=session)
+        import streams, zcode_stream
+        whole=None
+        sid=session
+        failure=""
+        for event in _events(p.stdout):
+            if not isinstance(event,dict):
+                continue
+            key=event.get("sessionId")
+            if zcode_stream.valid(key):
+                if sid and key!=sid:
+                    return "（ZCode 没接上指定会话，已停止。）",session,p.stdout,None
+                sid=key
+            if event.get("type")=="result":
+                whole=event
+            if event.get("type")=="turn.failed":
+                failure=str(event.get("error") or "")
+        if whole and whole.get("response") and p.returncode==0:
+            u=whole.get("usage") or {}
+            tok={"input":u.get("inputTokens",0)-u.get("cacheReadTokens",0),
+                 "output":u.get("outputTokens",0),"cache":u.get("cacheReadTokens",0)}
+            return whole["response"].strip(),sid,p.stdout,tok
+        errors=[s for s in p.stderr.splitlines() if not streams.zcode_notice(s)]
+        detail=failure or "\n".join(errors)[-1600:]
+        return f"（ZCode 没有回复，退出码 {p.returncode}）\n{detail}",sid,p.stdout,None
     if kind == "api":
         import api_agent
+        def tool_feedback(tool,path):
+            if _CUR.get("work_id"):
+                import streams,desk
+                desk.ingest(_CUR["work_id"],[streams.event("tool",str(tool),str(path),status="completed")])
         try:
             text, sid, raw, tok = api_agent.run(a["account"], brain.get("model") or a["model"], prompt, root, session, brain.get("effort"),
-                                                timeout=watchdog_cfg("api")[0] * 60 * 3, bus=run_file.parent.parent, me=agent_id)
+                                                timeout=watchdog_cfg("api")[0] * 60 * 3, bus=run_file.parent.parent, me=agent_id,on_step=tool_feedback)
         except api_agent.ApiError as e:
-            return f"（{a['name']} 调用出错：{e}）", session, "", None
+            import health,streams
+            if _CUR.get("work_id"):
+                health.ErrorWatch(_CUR["work_id"]).feed("api",str(e)+"\n")
+            return f"（{a['name']} 调用出错：{streams.clean(e)}）", session, "", None
         return text, sid, raw, tok
     if kind == "dsh":
+        if topic:
+            exe = _dsh_headless()
+            if not exe:
+                return "（DSH 没开工：当前 CLI 不支持 headless --json 和 --session-id，请升级 DeepSeek Harness。）", session, "", None
+            cmd = [exe, "headless", "--json"]
+            if session:
+                cmd += ["--session-id", session]
+            p = _run(kind, [*cmd, "-"], input=prompt, cwd=root, env=env, session=session)
+            from jobs import event_session
+            events = list(_events(p.stdout))
+            sid = event_session(events, kind) or session
+            final = next((ev for ev in reversed(events) if ev.get("type") == "final"), {})
+            if session and sid != session:
+                return "（DSH 出错：返回了不同的会话 ID。）", session, p.stdout, None
+            if p.returncode == 0 and final.get("sessionId") == sid and final.get("text"):
+                return final["text"].strip(), sid, p.stdout, None
+            detail = p.stderr.strip() or str(final.get("reason") or "无最终回复")
+            return f"（DSH 出错：{detail[-800:]}）", sid, p.stdout, None
         p = _run(kind, ["dsh", "--profile", "headless", *brains.generic_flags(a.get("bin") or "dsh", brain), prompt], cwd=root, env=env, capture_output=True, text=True)
         return _plain_cli_reply(a, p), session, p.stdout, None
     if kind == "codebuddy":
@@ -578,7 +815,7 @@ def run_agent(agent_id, a, root, prompt, session, run_file):
         reply = f"（{summary}）" + (f"\n{diagnostic[-2000:]}" if diagnostic else "")
         return reply, sid, p.stdout, None
     if kind == "doubao":
-        return _run_doubao(root, prompt, session, run_file, env)
+        return _run_doubao(root, prompt, session, run_file, env, title=(title or "附件") if topic else "")
     if kind == "generic":
         cmd = [x.replace("{prompt}", prompt) for x in a["cmd"]]
         cmd = cmd[:1] + brains.generic_flags(a.get("bin") or cmd[0], brain) + cmd[1:]
@@ -637,35 +874,32 @@ def cmd_ask(a):
             jid = mcp_server.start_job({"agent": a.agent, "task": sys.stdin.read() if a.task == "-" else a.task, "new": a.new,
                                         "tag": a.tag or os.environ.get("AGENTBUS_TAG"), "file": a.file, "title": a.title,
                                         "project": a.project or os.environ.get("AGENTBUS_PROJECT"), "sender": a.sender,
-                                        "allow_credits": a.allow_credits}, cwd=os.getcwd())
+                                        "group": a.group,"units":a.units,"device":a.device,"expected":a.expected,"pace":a.pace,"screen":a.screen,
+                                        "batch": a.batch, "session": a.session, "allow_credits": a.allow_credits}, cwd=os.getcwd())
         except (OSError, ValueError) as e:
             sys.exit(str(e))
-        print(f"[agentbus] 已在后台派出（工单 {jid}），做完会有回音。")
+        print(f"[agentbus] 已提交 {jid}。同组仅需一次后台 agentbus wait --smart {jid}，按回执续挂。"+mcp_server.project_hint(a.project,a.batch,cwd=os.getcwd()))
         return
     if a.project is None and not os.environ.get("AGENTBUS_PROJECT"):
         from config import project_of_dir
         a.project = project_of_dir()  # 从哪个项目目录派的就记在哪个项目下
     name, root, bus, batch = project(a.project)
+    if not os.environ.get("AGENTBUS_WINDOW") and not os.environ.get("AGENTBUS_CHAT"):
+        import mcp_server
+        if hint:=mcp_server.project_hint(name,a.batch or batch):
+            print("[agentbus] "+hint.strip(),file=sys.stderr)
     cfg = load_config(name)  # 明确指定了项目就用那个项目的阵容和职能，不用全局“当前项目”的
     agents = agents_dict(cfg)
-    from config import whoami as _who
-    me = a.sender or _who() or lead_of_cfg(cfg) or "claude"
-    own = (cfg.get("office_lineups") or {}).get(me)
-    if own:  # 这位主位的办公室调过战备预设组：按岗位挑人时用它的阵容和主力
-        cfg["roster"]["office"] = [x for x in own.get("office", []) if x in agents]
-        cfg["jobs"] = own.get("jobs") or cfg["jobs"]
-    # 职能：--tag，或者环境变量 AGENTBUS_TAG（派活脚本、主位在 Bash 里这样传）
-    agent_id, tag = a.agent, a.tag or os.environ.get("AGENTBUS_TAG") or None
-    if agent_id not in agents:
-        agent_id = next((k for k, agent in agents.items() if agent_id.casefold() in (k.casefold(), agent["name"].casefold())), agent_id)
-    if agent_id not in agents:  # 写的是岗位：按偏好挑人
-        key, label = resolve_tag(agent_id)
-        cands = [c for c in who(cfg, label) if not sealed(agents[c["id"]], cfg) and dispatch_backend(agents[c["id"]])] if key.startswith("tag:") else []
-        if not cands:
-            sys.exit(f"没有能干「{label}」的 agent。先用 agentbus assign 给谁挂上这个岗位，或者直接写 agent 名字。")
-        agent_id, tag = cands[0]["id"], tag or label
-        print(f"[agentbus] 「{label}」按偏好派给 {agents[agent_id]['name']}"
-              + ("" if cands[0]["in_office"] else "（办公室战备里没人能干，从休息室调的）"), file=sys.stderr)
+    me = routing.actor(a.sender)
+    cfg = desk.temporary(routing.office(cfg, me),name,a.batch or batch,me)
+    try:
+        agent_id, role = routing.resolve(cfg, a.agent, me)
+    except ValueError as e:
+        sys.exit(str(e))
+    tag = a.tag or os.environ.get("AGENTBUS_TAG") or role
+    if role:
+        print(f"[agentbus] 「{role}」派给 {agents[agent_id]['name']}", file=sys.stderr)
+    _CUR.update(sender=me,project=name)
     ag = agents[agent_id]
     if sealed(ag, cfg):
         sys.exit(CLAUDE_SEALED)
@@ -673,46 +907,57 @@ def cmd_ask(a):
     task = sys.stdin.read() if a.task == "-" else a.task
     if a.file:
         task += "\n\n" + Path(a.file).read_text("utf-8")
-    from config import touch_lead, whoami
-    sender = a.sender or whoami() or lead_of_cfg(cfg) or "claude"
+    from config import touch_lead
+    sender = me
     if not os.environ.get("AGENTBUS_CHAT") and not os.environ.get("AGENTBUS_FEISHU"):  # 消息窗口里的接力、飞书话题的主位都不改电脑上的主位
         touch_lead(sender, "ask", conv_id())
+    batch = a.batch or batch  # 两批同时在跑时派活的人指定；不写就是项目的当前批次
     sessions = load_json(bus / "sessions.json", {})
     conv = conv_id()
-    session = None if a.new else sessions.get(sess_key(agent_id, conv))
+    key = sess_key(agent_id, conv)
+    # 接着哪个会话：同一批次、同一岗位接着上次的；换了批次或岗位、或会话太长就开新的；派活的人可以 --new / --session 改判
+    import sessions_log
+    alts = []
+    if a.new:
+        session, sess_why = None, "派活的人要求开新会话"
+    elif a.session:
+        session = sessions.get(key) if a.session == "last" else a.session
+        sess_why = f"派活的人指定接着会话 {str(session)[:13]}"
+    elif key != agent_id:  # 飞书话题、聊天室这类独立窗口：各续各的
+        session, sess_why = sessions.get(key), "接着这个窗口自己的会话"
+    else:
+        session, sess_why, alts = sessions_log.choose(root, bus, agent_id, batch, tag)
+        if session is None and not sessions_log.load(root, bus)["队员"] and sessions.get(key):  # 还没有会话记录的老项目
+            session, sess_why = sessions.get(key), "接着上次的会话（这个项目还没有会话记录）"
+    print(f"[agentbus] {ag['name']} 的会话：{sess_why}" + (f"\n[agentbus] 想接着以前的会话就重派并加 {sessions_log.alt_text(alts)}" if alts else ""), file=sys.stderr)
+    topic = _topic_window()
+    if topic:
+        _CUR["topic_binding"] = (bus / "sessions.json", key)
     stamp = dt.datetime.now().strftime("%m%d-%H%M%S")
     import uuid
     while True:  # 同一秒派给同一个队员的两单也各有各的记录、输出文件和账本 id
         run_file = bus / "runs" / f"{stamp}-{uuid.uuid4().hex[:4]}-{agent_id}"
         if not run_file.with_suffix(".md").exists() and not (RUNNING / (run_file.name + ".json")).exists():
             break
+    if os.getenv("AGENTBUS_QUEUE_TOKEN"):
+        job=os.getenv("AGENTBUS_JOB","")
+        if not re.fullmatch(r"\d{4}-\d{6}-[a-f0-9]{4}",job) or not re.fullmatch(r"[\w-]+",agent_id):
+            sys.exit("工单编号无效")
+        run_file=bus/"runs"/(job+"-"+agent_id)
+        if any(run_file.with_suffix(ext).exists() for ext in (".md",".live",".jsonl")) or (RUNNING/(run_file.name+".json")).exists():
+            sys.exit("已有相同工单号，未启动")
     run_id = f"{name}/{run_file.name}"
-    # 项目经验包：按这次的岗位挑出那一步的做法和相关经验（项目选了“不用”就不带）
-    import playbook
-    # 经验包：装在这位主位办公室上的、装在这个文件夹上的优先；都没有就看项目自己的经验包开没开
-    from config import mounted_packs
-    mounts = mounted_packs(cfg, sender, str(root))
-    pb_bus = Path(mounts[0]) if mounts else bus
-    pb = playbook.load(pb_bus)
-    equip = dict(playbook.equip_of(cfg, name), enabled=True) if mounts else playbook.equip_of(cfg, name)
-    pb_step, pb_lessons = None, []
-    if pb and equip["enabled"]:
-        pb_step, pb_lessons = playbook.pick(pb, equip, tag, task, head=a.task if a.task != "-" else "")
-        if not tag or not pb_step:
-            print(f"[agentbus] 经验包：{playbook.pick.why}" + ("（建议加 --tag 职能）" if not tag else ""), file=sys.stderr)
-    pb_personal = playbook.personal_of(pb_bus) if pb else {}
-    pb_mine = playbook.pick_personal(pb_personal, pb_step, tag, task) if pb and equip["enabled"] else []
-    block = playbook.prompt_block(pb, pb_step, pb_lessons, pb_personal, pb_mine) if pb and equip["enabled"] else ""
+    import knowledge
+    block = knowledge.brief(name, root, agent_id, batch, tag, task)
     from config import mounted_skills
     sk = mounted_skills(cfg, sender, str(root))
     if sk:  # 主人给这间办公室 / 这个文件夹装的 skill：只给目录和说明，用到哪个再读（不把整份塞进来）
         block += "\n\n## 这里装了这些 skill（用得上就先完整读它的 SKILL.md 再照做）\n" + "\n".join(f"- {n}：{d[:160]}（{p}/SKILL.md）" for n, d, p in sk)
+    import reqs
+    if req_block := reqs.prompt_block(batch, name):  # 需求台账里对这批生效的客户要求 + 原话，主位转述丢不掉
+        block += ("\n\n" if block else "") + req_block
     # 飞书等处新开的对话窗口（无头主位）：主人的话原样交过去，不套队员的身份说明，它自己接入 bus
-    prompt = task if os.environ.get("AGENTBUS_WINDOW") else build_prompt(agent_id, name, root, bus, task, sender, block)
-    if pb_step or pb_lessons:
-        playbook.bump(pb_bus, pb_step, pb_lessons)
-        print(f"[agentbus] 带上经验包：{pb_step['name'] if pb_step else '（无对应步骤）'} + {len(pb_lessons)} 条经验"
-              + (f"（{playbook.pick.why}）" if tag and pb_step else ""), file=sys.stderr)
+    prompt = task if os.environ.get("AGENTBUS_WINDOW") else build_prompt(agent_id, name, root, bus, task, sender, block,batch=batch)
     billing = ag.get("billing", "none")
     RUNNING.mkdir(parents=True, exist_ok=True)
     running = RUNNING / (run_file.name + ".json")
@@ -723,10 +968,31 @@ def cmd_ask(a):
         signal.signal(signal.SIGTERM, _sigterm)
     t0 = time.time()
     first = task.split("\n")[0][:80]
+    import brains
+    model = (brains.chosen(load_config(name), agent_id) or {}).get("model")
+    try:
+        import attention
+        if not os.getenv("AGENTBUS_PARENT_JOB"):
+            attention.review_guard(name,batch)
+        units,unit=desk.unit_hint(task,getattr(a,"units",0))
+    except ValueError as e:
+        sys.exit(str(e))
+    if units and units>1:
+        prompt+=f"\n\n本单共 {units} {unit}。只在实际产出后运行 agentbus progress 已完成数 {units}（换成数字）；如命令不可用，请在公开消息写“已完成 n/{units}”。不要推测进度。"
     # 先登记“在跑”（界面、agentbus wait 马上能看到），再去查额度（查余额要几秒）
     save_json(running, {"id": run_id, "agent": agent_id, "billing": billing, "project": name, "start": t0, "conv": conv[:12],
-                        "task": first, "title": (getattr(a, "title", None) or "").strip()[:40] or short_title(a.task if a.task != "-" else task), "pid": os.getpid(), "frm": sender, "tag": tag, "batch": batch, "run": run_file.name,
-                        "kind": ag.get("run"), "backend": backend, "out": str(_CUR["live"]), "session": session, "channel": os.environ.get("AGENTBUS_CHAT")})
+                        "task": first, "title": (getattr(a, "title", None) or "").strip()[:40] or short_title(a.task if a.task != "-" else task), "pid": os.getpid(), "pid_birth": jobguard.birth(os.getpid()), "frm": sender, "tag": tag, "batch": batch, "run": run_file.name,
+                        "kind": ag.get("run"), "backend": backend, "out": str(_CUR["live"]), "session": session, "channel": os.environ.get("AGENTBUS_CHAT"),
+                        "job": os.environ.get("AGENTBUS_JOB")})
+    try:
+        rec=load_json(running,{})
+        group_id=desk.register(rec,root,task,parent=os.getenv("AGENTBUS_PARENT_JOB") or "",units=units,group=getattr(a,"group",""),expected=getattr(a,"expected",0),
+            pace=getattr(a,"pace",900),device=getattr(a,"device",""),model=model)
+        _CUR["work_id"]=run_id
+        update_json(running,lambda row:row.update(desk_group=group_id,device=getattr(a,"device","")))
+    except Exception as exc:
+        running.unlink(missing_ok=True)
+        sys.exit("登记工单失败，未启动执行器："+str(exc))
     try:
         before = quota.snapshot(billing)
     except Exception as e:
@@ -743,6 +1009,7 @@ def cmd_ask(a):
     import scheduler
     text, sid, raw, tok, ok, status = None, session, "", None, False, "error"
     sched = scheduler.acquire(agent_id, ag, tag, getattr(a, "screen", False), running, first)
+    sched.extra_locks=[(label,str(value)) for label,value in (("设备",getattr(a,"device","")),("会话",session)) if value]
     original_prompt = prompt
     try:
         if why := credits_block(before):
@@ -751,6 +1018,7 @@ def cmd_ask(a):
         if not backend:
             raise DispatchBlocked("cli_unavailable")
         sched.__enter__()  # 先排队：屏幕锁、钱包并发
+        desk.setstate(run_id,"running")
         if sched.waited > 1:  # 等过队：开工时间和额度起点从现在算
             t0 = time.time()
             before = quota.snapshot(billing, refresh=True)
@@ -760,12 +1028,16 @@ def cmd_ask(a):
             """每次真正启动前按主人现在的设置再查一遍：排队 / 重试期间重新封印了、额度用完了，就不开工。"""
             from config import sealed as _sealed
             cfg2 = load_config(name)
+            if why := desk.gate(group_id):
+                return why
             if _sealed(agents_dict(cfg2).get(agent_id) or ag, cfg2):
                 return f"{ag['name']} 已被封印，这单没开工"
             if billing == "codex" and not a.allow_credits:
                 q = before if attempt == 0 else quota.snapshot(billing, refresh=True)
                 return credits_block(q)
         for attempt in range(retries + 1):
+            if load_json(running,{}).get("stop"):
+                raise KeyboardInterrupt
             why = admit(attempt)
             if why:
                 text = "（没开工：" + ("排队期间" if attempt == 0 else "重试前") + why + "）"
@@ -776,9 +1048,17 @@ def cmd_ask(a):
                 text, sid, raw, tok = _follow_ups(agent_id, ag, root, prompt, session, run_file, running, text, sid, raw, tok, bus, sender)
                 ok = not _looks_failed(text)
                 status = "ok" if ok else "failed"
+                if ok:
+                    desk.success(run_id)
                 break
             except Stalled as e:
+                if load_json(running,{}).get("stop"):
+                    raise KeyboardInterrupt
                 note = f"{ag['name']} {e}，已停掉"
+                if topic:
+                    # 回合可能已经提交。保留 ID，下次由主人决定是否继续。
+                    text, status = f"（{note}。可用「回电脑接手」查看原会话。）", "stalled"
+                    break
                 if attempt < retries:
                     note += f"，开新会话重试（第 {attempt + 1} 次）"
                     import jobs
@@ -803,6 +1083,8 @@ def cmd_ask(a):
         action = dispatch_action(ag, status)
         if status == "sealed":
             text = CLAUDE_SEALED
+        elif status == "codex_storage":
+            text = "（Codex 队员会话未通过隔离检查，已停止本次启动。）"
         elif status == "cli_login":
             text = f"（{ag['name']} 的 CLI 需要登录。）"
             if action:
@@ -834,6 +1116,9 @@ def cmd_ask(a):
         if not pf_is_win():
             import signal
             signal.signal(signal.SIGTERM, signal.SIG_IGN)  # 收尾（记账、写回复）不能再被打断
+        if topic and not sid:
+            import jobs
+            sid = jobs.session_of(load_json(running, {}))
         try:
             sched.__exit__(None, None, None)
         except Exception:
@@ -849,7 +1134,13 @@ def cmd_ask(a):
             except Exception:
                 pass
             print(f"[agentbus] 收尾出错：{e}", file=sys.stderr)
+        try:
+            desk.finish(run_id,status,text,sid or load_json(running,{}).get("session"))
+        except Exception as err:
+            print(f"[agentbus] 工作台收尾异常：{err}",file=sys.stderr)
+        _CUR.clear()
         running.unlink(missing_ok=True)
+        running.with_suffix(".children").unlink(missing_ok=True)
     sys.exit(0 if ok else 1)
 
 
@@ -865,6 +1156,8 @@ def _follow_ups(agent_id, ag, root, prompt, session, run_file, running, text, si
             cut = rec.pop("interrupt", None)
             if cut:
                 save_json(running, rec)
+        if rec.get("stop") or rec.get("cancel"):
+            raise KeyboardInterrupt
         extra = jobs.take_notes(running, close_when_empty=True)
         if not extra:
             break
@@ -872,10 +1165,17 @@ def _follow_ups(agent_id, ag, root, prompt, session, run_file, running, text, si
         board_add(bus, kind="msg", frm="user", to=agent_id, text="（在 agentbus 里补充）" + "\n".join(extra), run=run_file.name)
         follow = ("## 主人刚补充的话（在你干活时从 agentbus 发来）\n" + "\n".join(f"- {x}" for x in extra)
                   + ("\n\n你刚才那一轮被主人中途停下了。" if cut else "") + "\n\n按补充调整，接着把活做完；回复照常交（说明按补充改了什么）。")
-        resume = sid or session
+        resume = sid or rec.get("session") or jobs.session_of(rec) or session
+        if ag.get("run")=="zcode" and not resume:
+            return "（ZCode 没接上原会话，已保留调整记录，未重新派活。）",None,raw,tok
         if not resume:
             follow = prompt + "\n\n" + follow + "\n先检查项目里已经产出的文件，合格的不要重做。"
         update_json(running, lambda row: row.update(round=rounds + 1))
+        if _CUR.get("work_id"):
+            if load_json(running,{}).get("stop"):
+                raise KeyboardInterrupt
+            desk.annotate(_CUR["work_id"],"control","正在接回 ZCode 原会话" if ag.get("run")=="zcode"
+                          else "正在按新要求续跑"+("原会话" if resume else "，未获得会话号，已带上原任务"))
         text, sid2, raw2, tok2 = run_agent(agent_id, ag, root, follow, resume, run_file)
         sid = sid2 or resume
         raw = (raw or "") + "\n" + (raw2 or "")
@@ -899,6 +1199,14 @@ def _finish(v):
     text, sid, raw, tok, ok, t0 = v["text"], v["sid"], v["raw"], v["tok"], v["ok"], v["t0"]
     text = text or f"（{ag['name']} 没有回复）"
     t1 = time.time()
+    if sid:
+        try:
+            _remember_session(bus / "sessions.json", sess_key(agent_id, conv), sid)
+            import sessions_log  # 记进项目的会话记录：以后换主位、开新对话都找得到
+            sessions_log.note_worker(v["root"], bus, agent_id, sid, batch, tag, sender, v.get("first"),
+                                     sessions_log.rel(run_file.with_suffix(".md"), v["root"]), tok)
+        except TimeoutError:
+            pass
     try:
         after = quota.snapshot(billing, refresh=True)
         cost = quota.delta(billing, v["before"], after)
@@ -908,34 +1216,19 @@ def _finish(v):
         cost["note"] = "同时还有别的活在用同一个额度，单条数字偏大；账单里会合并计算"
     if tok:
         tok["total"] = sum(x for k, x in tok.items() if k in ("input", "output", "cache") and isinstance(x, int))
-    if sid:
-        import pf
-        lock = HOME / "locks" / "sessions.lock"
-        lock.parent.mkdir(parents=True, exist_ok=True)
-        fh = open(lock, "a+")
-        try:
-            pf.lock(fh, wait=30)  # 几单同时收尾时别互相覆盖会话记录
-            sessions = load_json(bus / "sessions.json", {})
-            sessions[sess_key(agent_id, conv)] = sid
-            save_json(bus / "sessions.json", sessions)
-        except TimeoutError:
-            pass
-        finally:
-            pf.unlock(fh)
-            fh.close()
     stamp = run_file.name.split("-" + agent_id)[0]
     run_file.with_suffix(".md").write_text(
-        f"# {sender} → {agent_id}  {stamp}\n会话：{sid}\n\n## 发出的完整提示\n\n{v['prompt']}\n\n## 回复\n\n{text}\n", "utf-8")
+        f"# {sender} → {agent_id}  {stamp}\n会话：{sid}\n会话决定：{v.get('sess_why', '')}\n\n## 发出的完整提示\n\n{v['prompt']}\n\n## 回复\n\n{text}\n", "utf-8")
     live = run_file.with_suffix(".live")
-    if not raw and live.exists():  # 被停掉、出错时没拿到整理好的输出：留下跑到哪一步的实时输出，详情页还能看过程
+    if live.exists() and live.stat().st_size:  # 保留所有轮次逐行输出，避免重试覆盖上一轮
         raw = live.read_text("utf-8", errors="replace")
     run_file.with_suffix(".jsonl").write_text(raw or "", "utf-8")
     live.unlink(missing_ok=True)  # 实时输出已经整份进了 .jsonl
     (RUNNING / (run_file.name + ".notes.jsonl")).unlink(missing_ok=True)
-    ledger_add({"id": run_id, "project": name, "batch": batch, "agent": agent_id, "billing": billing, "tag": tag,
+    ledger_add({"id": run_id, "desk_group":v.get("group_id"),"project": name, "batch": batch, "agent": agent_id, "billing": billing, "tag": tag,
                 "task": v["first"], "start": t0, "end": t1, "seconds": round(t1 - t0), "ok": ok, "status": v.get("status") or ("ok" if ok else "failed"), "frm": sender,
                 "reply": text[:600], "before": _slim(v["before"]), "after": _slim(after), "cost": cost, "tokens": tok, "overlap": v["others"],
-                "settle_at": t1 + 240 if billing == "deepseek" else None, "conv": conv[:12], "brain": _CUR.get("brain"), "backend": v.get("backend"), "job": os.environ.get("AGENTBUS_JOB")})
+                "settle_at": t1 + 240 if billing == "deepseek" else None, "conv": conv[:12], "会话决定": v.get("sess_why"), "brain": _CUR.get("brain"), "backend": v.get("backend"), "job": os.environ.get("AGENTBUS_JOB")})
     board_add(bus, kind="reply", frm=agent_id, to=sender, text=text, run=run_file.name, tag=tag, batch=batch,
               cost=cost, seconds=round(t1 - t0), ok=ok, status=v.get("status"), conv=conv[:12])
     if os.environ.get("AGENTBUS_CHAT"):  # 消息里 @ 来的活：回复发回群里；回复里 @ 了别人就接力派下去（有循环保护）
@@ -951,7 +1244,7 @@ def _finish(v):
         except Exception as e:
             print(f"[agentbus] 回复发回群里失败：{e}", file=sys.stderr)
     print(text)
-    print(f"\n[agentbus] {'做完了' if ok else '没做成'}，用时 {round((t1 - t0) / 60, 1)} 分钟；{fmt_cost(billing, cost)}", file=sys.stderr)
+    print(f"\n[agentbus] {'做完了' if ok else '没做成'}，用时 {round((t1 - t0) / 60, 1)} 分钟；{fmt_cost(billing, cost)}" + (f"\n[agentbus] 会话 {sid}（{v.get('sess_why', '')}）" if sid else ""), file=sys.stderr)
 
 
 def lead_of_cfg(cfg):
@@ -970,13 +1263,13 @@ SEEN = HOME / "seen.json"
 
 def _me():
     """看结果的人是谁：有协同会话按会话分（两个窗口各看各的），没有就按身份。"""
-    from config import whoami
+    from config import whoami, sender_id
     c = conv_id()
-    return ("conv:" + c[:12]) if c else ("who:" + (whoami() or "claude"))
+    return ("conv:" + c[:12]) if c else ("who:" + sender_id(whoami()))
 
 
 def _mine(r, me):
-    return (me.startswith("conv:") and r.get("conv") == me[5:]) or (me.startswith("who:") and r.get("frm", "claude") == me[4:] and not r.get("conv"))
+    return (me.startswith("conv:") and r.get("conv") == me[5:]) or (me.startswith("who:") and r.get("frm") == me[4:] and not r.get("conv"))
 
 
 def _result_text(r, full=False):
@@ -993,7 +1286,7 @@ def unseen_results(mark=True, me=None):
     me = me or _me()
     seen = load_json(SEEN, {})
     since = seen.get(me, time.time() - 6 * 3600)
-    out = [r for r in _settled() if r.get("end", 0) > since and _mine(r, me)]
+    out = [r for r in _settled() if r.get("end", 0) > since and _mine(r, me) and not r.get("desk_group")]
     if mark and out:
         from config import update_json
         t = max(r["end"] for r in out)
@@ -1002,9 +1295,12 @@ def unseen_results(mark=True, me=None):
 
 
 def cmd_news(a):
+    extra=desk.receive(_me(),not a.peek)
+    if extra:
+        print(extra)
     rs = unseen_results(mark=not a.peek)
     if not rs:
-        if not a.hook:
+        if not a.hook and not extra:
             print("没有新结果。")
         return
     print(("[agentbus 回音] 你派出去的活有新结果，先处理再继续：\n" if a.hook else "") + "\n\n".join(_result_text(r) for r in rs))
@@ -1015,8 +1311,35 @@ def _my_running(me):
 
 
 def cmd_wait(a):
-    """等派出去的活：默认等到“我”派出去的任意一单做完（或失败）就返回，用在 Bash 后台跑，结束时会叫醒主位。
-    --all 等全部做完；也可以写 MCP 派活的 job id。"""
+    """新派活按组等关键节点，--all 和 --task 保留原有语义。"""
+    if getattr(a,"smart",False) or (not a.task and not a.all and not getattr(a,"legacy",False)
+        and not any(not r.get("desk_group") for r in _my_running(_me()).values())):
+        me=_me()
+        if getattr(a,"window",None):
+            if not a.jobs or not re.fullmatch(r"mcp-[a-f0-9]{8}",a.window):
+                sys.exit("窗口标识与派活回执不符")
+            if me.startswith("conv:") and me!="conv:"+a.window:
+                sys.exit("当前窗口与派活回执不符")
+            me="conv:"+a.window
+        print(desk.wait(a.jobs,me,a.timeout))
+        return
+    if a.task:
+        conv = conv_id()[:12]
+        if not conv:
+            sys.exit("拿不到这个窗口的对话编号，--task 只能在主位窗口的 Bash 里跑")
+        WAITERS.mkdir(parents=True, exist_ok=True)
+        save_json(WAITERS / f"{conv}.json", {"pid": os.getpid(), "t": time.time()})
+        deadline = time.time() + (a.timeout if a.timeout != 240 else 24 * 60) * 60
+        try:
+            while time.time() < deadline:
+                if task := take_lead_task(None, conv, targeted=True):
+                    print("[agentbus 主人交代] " + task + "\n（照做；做完再 Bash 后台挂上 `agentbus wait --task`）")
+                    return
+                time.sleep(5)
+            print("等了一天没有交代；要继续等就再挂上")
+        finally:
+            (WAITERS / f"{conv}.json").unlink(missing_ok=True)
+        return
     me = _me()
     jobs = []
     for jid in a.jobs:
@@ -1182,10 +1505,155 @@ def _ag_user_turn(sid):
     return False
 
 
+def _project_root_of(cwd):
+    """从这个文件夹往上找带项目清单（项目.json）的项目目录。"""
+    from config import MANIFEST
+    p = Path(cwd or os.getcwd())
+    for d in (p, *p.parents):
+        if (d / MANIFEST).is_file():
+            return d
+    return None
+
+
+BOARD_SEEN = HOME / "board_seen.json"
+
+
+def board_news(agent, cwd, user_text=""):
+    """协作板：别的 agent 和主人在这个 agent 参与的板上新写了什么（项目清单的「协作新消息」）。没登记、没新东西就是空字符串。
+    钩子每一步都会调：板子文件没变过就直接返回，不跑项目脚本。"""
+    from config import manifest, run_project_cmd
+    root = _project_root_of(cwd)
+    m = manifest(root=str(root)) if root else {}
+    if not m.get("协作新消息"):
+        return ""
+    if user_text and m.get("协作记主人"):  # 主人对这个 agent 说的话，同一块板上的其他 agent 也看得到
+        run_project_cmd(root, m["协作记主人"], timeout=5, agent=agent, text=user_text[:400])
+    d = root / m.get("协作板", "台账/协作")
+    mt = max([f.stat().st_mtime for f in d.glob("*.jsonl") if not f.name.startswith(".")] or [0]) if d.is_dir() else 0
+    key = f"{agent}@{root}"
+    if not mt or load_json(BOARD_SEEN, {}).get(key) == mt:
+        return ""
+    out = run_project_cmd(root, m["协作新消息"], timeout=5, agent=agent).stdout.strip()
+    update_json(BOARD_SEEN, lambda s: s.__setitem__(key, mt))
+    return "" if not out or out.startswith("没有新消息") else out
+
+
+LEAD_SEEN = HOME / "lead_seen.json"
+BATCH_NAMES = HOME / "batch_names.json"
+
+
+def _batch_names(root):
+    """项目登记的批次名（项目清单的「批次们」，两分钟缓存一次）。没登记就是空。"""
+    from config import manifest, run_project_cmd
+    key = str(root)
+    c = load_json(BATCH_NAMES, {}).get(key) or {}
+    if time.time() - c.get("t", 0) < 120:
+        return c.get("names", [])
+    names = []
+    if args := manifest(root=key).get("批次们"):
+        try:
+            names = json.loads(run_project_cmd(root, args, timeout=10).stdout or "[]")
+        except (ValueError, OSError, subprocess.TimeoutExpired):
+            names = c.get("names", [])
+    update_json(BATCH_NAMES, lambda d: d.__setitem__(key, {"t": time.time(), "names": names}))
+    return names
+
+
+LONG_STEPS = (150, 250, 350, 450)
+
+
+def long_window_tip(sid):
+    """主位窗口越用越长，每一步都要把整段对话重读一遍。
+    数工具步数（不读对话内容），到 150 / 250 / … 步提醒一次：写交接、开新窗口接着干。"""
+    n = {}
+
+    def bump(d):
+        x = d.setdefault(sid, {}); x["步"] = x.get("步", 0) + 1; n["v"] = x["步"]
+    update_json(WINDOWS, bump)
+    if n.get("v") in LONG_STEPS:
+        return (f"[agentbus 省额度] 这个窗口已经 {n['v']} 步了：越往后每一步都要重读越长的对话，额度消耗翻倍涨。"
+                "手上这件事告一段落就写交接，请主人开个新窗口接着干，新窗口按会话记录能接上。")
+    return ""
+
+
+def note_batches(sid, cwd, text, loose=False):
+    """这个窗口碰过哪些批次：命令、派活参数里出现完整批次名就记下（loose：主人的话里说了「春季活动」这类简称，记成这类最新的那批）。
+    台账推送按它分：批次条目只推给碰过这批的窗口，两个窗口各跑一批时互不打扰。"""
+    root = _project_root_of(cwd) if cwd else None
+    if not sid or not root or not text:
+        return
+    names = _batch_names(root)
+    hit = [b for b in names if b in text]
+    if loose and not hit:
+        for b in names:  # names 新的在前
+            short = re.sub(r"-?\d{1,2}\.\d{1,2}(-\d{1,2}\.\d{1,2})?$", "", b)
+            if len(short) >= 2 and short in text and not any(short in h for h in hit):
+                hit.append(b)
+    if hit:
+        update_json(WINDOWS, lambda d: d.setdefault(sid, {}).setdefault("批次", {}).update({b: time.time() for b in hit}))
+
+
+def lead_news(agent, sid, cwd):
+    """主位窗口开着的时候，主人新记的台账条目（项目清单的「台账」）：下一步就送进去，不用新开窗口。
+    只送项目整体的和这个窗口碰过的批次的（note_batches）。
+    按窗口记看到哪了；窗口第一次来只记下现状不送。文件没变过就直接返回。"""
+    from config import manifest
+    root = _project_root_of(cwd)
+    if not root or not sid:
+        return ""
+    led = root / manifest(root=str(root)).get("台账", "台账/需求台账.json")
+    mt = led.stat().st_mtime if led.is_file() else 0
+    key = f"{agent}:{sid}@{root}"
+    seen = load_json(LEAD_SEEN, {}).get(key)
+    if seen and seen.get("台账") == mt:
+        return ""
+    try:
+        items = json.loads(led.read_text(encoding="utf-8")).get("条目", []) if mt else []
+    except (OSError, ValueError):
+        items = []
+    live = {r["id"]: r for r in items if r.get("状态") == "生效"}
+    mine = (load_json(WINDOWS, {}).get(sid) or {}).get("批次") or {}  # 这个窗口碰过的批次：别的批次的条目不推（不浪费额度、不打断）
+    new = [r for i, r in live.items() if i not in set(seen.get("ids", [])) and (not r.get("批次") or r["批次"] in mine)] if seen else []
+
+    def put(d):
+        d[key] = {"台账": mt, "ids": list(live)}
+        if len(d) > 300:  # 只留最近的窗口
+            for k in list(d)[:-300]:
+                d.pop(k)
+    update_json(LEAD_SEEN, put)
+    return ("[agentbus 台账有新条目，照做；已经做完的部分对照检查]\n" + "\n".join(
+        f"- {r['id']} [{r.get('批次') or '整个项目'} · {r.get('类型')}] {r['内容']}" for r in new)) if new else ""
+
+
 def cmd_hook(a):
     d = _hook_input()
+    cwd = d.get("cwd") or (d.get("workspacePaths") or [None])[0]
+    from config import worker_context
+    worker = worker_context(d.get("transcript_path") if a.agent=="codex" else None)
+    if a.event == "tool" or worker:
+        # 每一步之间（Claude 用完工具）和被派活起来的队员：只送协作板的新消息，和点名给这个窗口的交代，别的都不管
+        out = []
+        try:
+            if a.event != "session":
+                if not worker:
+                    sid0 = d.get("session_id") or d.get("conversationId") or ""
+                    note_window(a.agent, sid0, cwd, "干")
+                    if task := take_lead_task(a.agent, sid0[:12], targeted=True):
+                        out.append("[agentbus 主人交代，手上的活告一段落就做] " + task)
+                    note_batches(sid0, cwd, json.dumps(d.get("tool_input") or "", ensure_ascii=False))
+                    if a.agent == "claude" and (tip := long_window_tip(sid0)):
+                        out.append(tip)
+                    if news := lead_news(a.agent, sid0, cwd):
+                        out.append(news)
+                if news := board_news(a.agent, cwd):
+                    out.append(news)
+        except Exception:
+            pass
+        if out:
+            print(hook_output(a.agent, a.event, "\n\n".join(out)))
+        return
     # 被派活起来的 agent（队员）：它的新会话不是主人开的窗口——不问接入、不塞握手、不报回音（派活时 agentbus 会设这些环境变量）
-    if int(os.environ.get("AGENTBUS_DEPTH", "0") or 0) > 0 or os.environ.get("AGENTBUS_CHAT") or os.environ.get("AGENTBUS_FEISHU"):
+    if os.environ.get("AGENTBUS_CHAT") or os.environ.get("AGENTBUS_FEISHU"):
         return
     # 各家钩子的输入字段名不一样：Claude/Codex/ZCode/CodeBuddy 是 session_id，反重力是 camelCase 的 conversationId
     sid = d.get("session_id") or d.get("thread_id") or d.get("conversationId") or d.get("sessionId") or d.get("sessionID") or ""
@@ -1212,6 +1680,13 @@ def cmd_hook(a):
             out.append("（这个窗口已接入 agentbus，按 bus 的规矩派活、等回音。）")
     elif a.event == "prompt":
         j = joined.get(conv)
+        user_turn = agent != "gemini" or _ag_user_turn(d.get("session_id"))  # 反重力每次调模型都会到这里，只有主人发话那次算「说」
+        try:
+            note_window(agent, d.get("session_id"), d.get("cwd"), "说" if user_turn else "干")
+            if task := take_lead_task(agent, conv, targeted=True):  # 点名给这个窗口的（不管接没接入 bus）
+                out.append("[agentbus 主人交代] " + task)
+        except Exception as e:
+            print(f"agentbus 窗口记录没写上：{e}", file=sys.stderr)
         # 反重力的新对话靠被动检测，询问在主人发出第一句后才弹、15 秒没理就收起：主人下一次发话时补问一次（服务那边只补一次）
         if not j and agent == "gemini" and mode == "ask" and _ag_user_turn(d.get("session_id")):
             _post("/api/session/new", {"agent": agent, "conv": conv, "again": True})
@@ -1235,6 +1710,8 @@ def cmd_hook(a):
                                + "\n".join(f"- {x}" for x in news))
             except Exception as e:
                 print(f"agentbus 队伍变化没算出来：{e}", file=sys.stderr)
+        if report := desk.receive(_me()):
+            out.append("[agentbus 回音] "+report)
         rs = unseen_results()
         if rs:
             out.append("[agentbus 回音] 你派出去的活有新结果，先处理再继续：\n" + "\n\n".join(_result_text(r) for r in rs))
@@ -1242,6 +1719,20 @@ def cmd_hook(a):
             task = take_lead_task(agent, conv)
             if task:
                 out.append("[agentbus 主人交代] " + task)
+        try:  # 协作板：反重力每次调用模型前都会走到这里（干活中途也算），Claude 是主人发话时；主人的话顺手记到板上
+            said = d.get("prompt") if agent != "gemini" or _ag_user_turn(d.get("session_id")) else ""
+            if d.get("session_id") and (proot := _project_root_of(d.get("cwd"))):  # 这个窗口在项目里干活：记进会话记录（五分钟记一次）
+                import sessions_log
+                sessions_log.note_lead(proot, agent, d["session_id"], d.get("cwd"), said or "")
+            news = board_news(agent, d.get("cwd"), said or d.get("userPrompt") or "")
+            if news:
+                out.append(news)
+            sid1 = d.get("session_id") or d.get("conversationId") or ""
+            note_batches(sid1, d.get("cwd"), said or "", loose=True)
+            if news := lead_news(agent, sid1, d.get("cwd")):
+                out.append(news)
+        except Exception as e:
+            print(f"agentbus 协作板没读到：{e}", file=sys.stderr)
     if out:
         print(hook_output(agent, a.event, "\n\n".join(out)))
 
@@ -1250,17 +1741,20 @@ LEAD_TASKS = HOME / "lead_tasks.json"
 
 
 def add_lead_task(text, agent=None, conv=None):
-    """主人在界面上点了要主位去办的事：记下来，主位窗口下一句话时送进去（一天内有效）。同一件事只留最新一条。"""
-    update_json(LEAD_TASKS, lambda d: d.update(tasks=[t for t in d.get("tasks", []) if t.get("text") != text] + [{"text": text, "t": time.time(), "agent": agent, "conv": conv}]))
+    """主人在界面上点了要主位去办的事：记下来，主位窗口下一句话时送进去（一天内有效）。同一件事给同一个窗口只留最新一条（给不同窗口各留一条）。"""
+    update_json(LEAD_TASKS, lambda d: d.update(tasks=[t for t in d.get("tasks", []) if (t.get("text"), t.get("conv")) != (text, conv)] + [{"text": text, "t": time.time(), "agent": agent, "conv": conv}]))
 
 
-def take_lead_task(agent=None, conv=None):
+def take_lead_task(agent=None, conv=None, targeted=False):
+    """取一条交代。targeted=True 只取点名给这个窗口的。"""
     got = {}
 
     def pop(d):
         ts = [t for t in d.get("tasks", []) if time.time() - t.get("t", 0) < 86400]
         for i, task in enumerate(ts):
-            if task.get("agent") in (None, agent) and task.get("conv") in (None, conv):
+            if targeted and task.get("conv") != conv:
+                continue
+            if (agent is None or task.get("agent") in (None, agent)) and task.get("conv") in (None, conv):
                 got["t"] = ts.pop(i)
                 break
         d["tasks"] = ts
@@ -1268,12 +1762,44 @@ def take_lead_task(agent=None, conv=None):
     return (got.get("t") or {}).get("text")
 
 
+# ---------- 主人正在用哪个窗口：钩子看到主人说话、窗口干活时各记一笔 ----------
+WINDOWS = HOME / "windows.json"
+WAITERS = HOME / "waiters"
+
+
+def note_window(agent, sid, cwd, kind):
+    """kind：说 = 主人在这个窗口发了话；干 = 窗口在干活（用工具 / 调模型）。干活的二十秒内只记一次。"""
+    if not sid:
+        return
+    w = load_json(WINDOWS, {}).get(sid) or {}
+    if kind == "干" and time.time() - w.get("干", 0) < 20:
+        return
+    root = _project_root_of(cwd) if cwd else None
+
+    def put(d):
+        x = d.setdefault(sid, {})
+        x.update(agent=agent, cwd=cwd or x.get("cwd", ""), root=str(root) if root else x.get("root", ""), **{kind: time.time()})
+        for k in [k for k, v in d.items() if time.time() - max(v.get("说", 0), v.get("干", 0)) > 3 * 86400]:
+            d.pop(k)
+    update_json(WINDOWS, put)
+
+
+def _waiter_alive(conv):
+    rec = load_json(WAITERS / f"{conv}.json", {})
+    try:
+        return bool(rec.get("pid")) and (os.kill(rec["pid"], 0) or True)
+    except OSError:
+        return False
+
+
 def hook_output(agent, event, text):
     """按各家钩子要的格式输出，才会真正进模型上下文：
     Claude 纯文本；Codex / ZCode / CodeBuddy(WorkBuddy) 要 hookSpecificOutput JSON；反重力要 injectSteps。"""
-    ev = "SessionStart" if event == "session" else "UserPromptSubmit"
+    ev = {"session": "SessionStart", "tool": "PostToolUse"}.get(event, "UserPromptSubmit")
     if agent in ("antigravity", "gemini"):  # 队员 gemini 就是反重力
         return json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": text}}]}, ensure_ascii=False)
+    if event == "tool":  # Claude 的 PostToolUse：纯文本进不了上下文，要 additionalContext
+        return json.dumps({"hookSpecificOutput": {"hookEventName": ev, "additionalContext": text}}, ensure_ascii=False)
     if agent in ("codex", "zcode", "codebuddy"):
         return json.dumps({"hookSpecificOutput": {"hookEventName": ev, "additionalContext": text}}, ensure_ascii=False)
     return text
@@ -1321,16 +1847,21 @@ def cmd_agents(a):
 
 
 def cmd_who(a):
-    cfg = load_config()
+    me = routing.actor()
+    project_name,_,_,batch=project(a.project)
+    cfg = desk.temporary(routing.office(load_config(project_name), me),project_name,batch,me)
+    agents = agents_dict(cfg)
+    def available(label):
+        return routing.candidates(cfg, label, me, agents)
     key, label = resolve_tag(a.tag)
     if key.startswith("cat:"):
         cid = key[4:]
         tags = next(t for c, _, t in CATEGORIES if c == cid)
         for t in tags:
-            names = "、".join(f"{r['name']}（{LEVELS[r['level']]}）" for r in who(cfg, t)) or "没人"
+            names = "、".join(f"{r['name']}（{LEVELS[r['level']]}）" for r in available(t)) or "没人"
             print(f"{t}：{names}")
         return
-    rows = who(cfg, label)
+    rows = available(label)
     if not rows:
         print(f"「{label}」还没分配给谁")
     for r in rows:
@@ -1427,6 +1958,8 @@ def cmd_bill(a):
             parts.append(f"GPT 周额度 {r['weekly']:g}% / 5 小时 {r['five_hour']:g}%")
         if r["unknown"]:
             parts.append(f"{r['unknown']} 次没有额度数据")
+        if r.get("estimated"):
+            parts.append(f"{r['estimated']} 次和缺 token 的单同时跑、按时长估算")
         print(f"  {names.get(r['agent'], {}).get('name', r['agent']):16s} " + "，".join(parts))
     print(f"  合计花费 ¥{b['total_cny']:.2f}")
 
@@ -1454,60 +1987,40 @@ def cmd_project(a):
         print(f"已新建并切到项目「{a.name}」，项目说明在 ~/.agentbus/projects/{a.name}/brief.md")
 
 
-def cmd_lesson(a):
-    import playbook
-    _, _, bus, _ = project(a.project)
-    if a.action == "propose":
-        pid = playbook.propose(bus, a.text, [t.strip() for t in (a.tags or "").replace("，", ",").split(",") if t.strip()], a.scope,
-                               a.sender or os.environ.get("AGENTBUS_SELF", "user"))
-        print(f"已提议（{pid}），等主人在「经验」页采纳")
-    else:
-        for p in playbook.proposals(bus):
-            print(f"{p['pid']}  [{p['from']}] {p['text']}  ({'、'.join(p['tags'])})")
-
-
-@_cfg_txn
-def cmd_playbook(a):
-    import playbook
-    name, root, bus, _ = project(a.project)
-    cfg = load_config()
-    pb = playbook.load(bus)
-    if a.action == "show":
-        if not pb:
-            print(f"项目「{name}」还没有经验包。用 agentbus playbook draft 让主位从现有文档生成一份草稿。")
-            return
-        eq = playbook.equip_of(cfg, name)
-        m = pb["manifest"]
-        print(f"经验包「{m['name']}」v{m['version']}（{'在用' if eq['enabled'] else '这个项目不用，留着分享时导出'}）：{len(pb['steps'])} 步、{len(pb['lessons'])} 条经验")
-        for st in pb["steps"]:
-            print(f"  {st['step']}. {st['name']}  [{'、'.join(st['tags'])}]  需要：{', '.join(st['caps'])}{'  （已卸下）' if st['id'] in eq['steps_off'] else ''}")
-        if a.name:  # 预览这个岗位派活时会带上什么
-            step, lessons = playbook.pick(pb, eq, a.name, a.name)
-            print("\n" + playbook.prompt_block(pb, step, lessons))
-    elif a.action in ("on", "off"):
-        cfg.setdefault("lineups", {}).setdefault(name, {"roster": cfg["roster"], "jobs": cfg["jobs"]}).setdefault("playbook", {})["enabled"] = a.action == "on"
-        save_config(cfg)
-        print(f"项目「{name}」{'使用经验包' if a.action == 'on' else '不用经验包（按项目文件夹里的文档干活）'}")
-
-
 def main():
+    if sys.argv[1:]==["--drain-desk"]:
+        from dispatch_queue import drain
+        return drain()
     ap = argparse.ArgumentParser(prog="agentbus")
     ap.add_argument("-p", "--project")
     sub = ap.add_subparsers(dest="cmd", required=True)
+    import desk_api
+    desk_api.cli(sub)
     s = sub.add_parser("ask"); s.add_argument("agent", help="agent 名字，或者岗位词条"); s.add_argument("task")
     s.add_argument("--screen", action="store_true", help="这活要占屏幕/鼠标（录屏、操控电脑）；岗位是录屏这类时会自动判断")
+    s.add_argument("--batch", help="这活属于哪一批（两批同时在跑时写；不写就是项目的当前批次）")
+    s.add_argument("--session", help="接着哪个会话：会话号，或 last = 这个队员最近的会话（不写由 agentbus 按批次和岗位判断）")
     s.add_argument("--new", action="store_true", help="开新会话"); s.add_argument("--file", help="把文件内容附在任务后面")
     s.add_argument("--tag", help="这活属于哪个岗位词条"); s.add_argument("--from", dest="sender")
     s.add_argument("--title", help="十来个字的短标题，悬浮窗和任务列表显示它（不写就从任务里自动提炼）")
     s.add_argument("--allow-credits", action="store_true", help="GPT 额度用完后仍然派（会扣付费 credits）")
+    s.add_argument("--units",type=int,default=0,help="本单交付件数，未指定则按任务判断")
+    s.add_argument("--group",default="",help="同一主位、项目和批次内合并回音")
+    s.add_argument("--expected",type=int,default=0,help="任务组预计工单数")
+    s.add_argument("--pace",type=int,default=900,help="首轮进度检查秒数")
+    s.add_argument("--device",default="",help="互斥资源名，如 phone-1")
     s.add_argument("--detach", action="store_true", help="后台派：马上返回工单号，做完有回音（无头主位用，派活进程不跟着主位退出）"); s.set_defaults(f=cmd_ask)
     s = sub.add_parser("feishu", help="飞书接入：setup <App ID> / code / status / on / off / lead <agent> / unbind")
     s.add_argument("args", nargs="*")
     s.add_argument("--again", action="store_true", help="重新输入飞书 App Secret")
     s.set_defaults(f=lambda a: __import__("feishu").cli(a.args + (["--again"] if a.again else [])))
-    s = sub.add_parser("wait", help="等派出去的活做完：默认任意一单做完就返回（Bash 后台跑，做完会叫醒主位）")
+    s = sub.add_parser("wait", help="每组只需后台等一次。到半程、长任务检查点、异常或终态才返回")
     s.add_argument("jobs", nargs="*", help="MCP 派活返回的 job id，不写就等这个窗口派出去的全部")
     s.add_argument("--all", action="store_true", help="等全部做完才返回"); s.add_argument("--timeout", type=float, default=240, help="最多等几分钟")
+    s.add_argument("--task", action="store_true", help="等主人交代给这个窗口的事，来了就返回、叫醒这个窗口")
+    s.add_argument("--smart",action="store_true",help="合并等待半程、定时、异常和终态进展")
+    s.add_argument("--window",help="未传会话号的桌面端使用回执里的临时窗口号")
+    s.add_argument("--legacy",action="store_true",help="兼容旧工单，任意一单完成就返回")
     s.set_defaults(f=cmd_wait)
     s = sub.add_parser("news", help="看派出去的活有没有新结果（看过的不再显示）")
     s.add_argument("--peek", action="store_true"); s.add_argument("--hook", action="store_true", help="给 Claude Code 钩子用：没有就什么都不打印")
@@ -1515,7 +2028,7 @@ def main():
     s = sub.add_parser("chat-talk", help="聊天室群聊的主循环（服务在后台起，不用手动跑）")
     s.add_argument("channel"); s.add_argument("msg"); s.set_defaults(f=lambda a: __import__("chat").run_talk(a.channel, a.msg))
     s = sub.add_parser("hook", help="给 Claude / GPT 的钩子用：session = 新对话开始，prompt = 主人发了一条消息")
-    s.add_argument("event", choices=["session", "prompt"]); s.add_argument("--agent", default="claude"); s.set_defaults(f=cmd_hook)
+    s.add_argument("event", choices=["session", "prompt", "tool"]); s.add_argument("--agent", default="claude"); s.set_defaults(f=cmd_hook)
     s = sub.add_parser("hello", help="接入 agentbus：输出握手信息（主人把接入口令贴进对话框时，agent 跑这条）")
     s.add_argument("--agent", help="你是哪个 agent（codex / zcode / opencode …）"); s.set_defaults(f=cmd_hello)
     s = sub.add_parser("post"); s.add_argument("agent"); s.add_argument("text")
@@ -1533,11 +2046,6 @@ def main():
     s = sub.add_parser("project", help="项目：list / use <名字或 无> / new <名字> [--root 目录]")
     s.add_argument("action", choices=["list", "use", "new"]); s.add_argument("name", nargs="?"); s.add_argument("--root")
     s.set_defaults(f=cmd_project)
-    s = sub.add_parser("playbook", help="经验包：show [岗位] 看内容（带岗位就预览派活时注入什么）/ on / off")
-    s.add_argument("action", choices=["show", "on", "off"]); s.add_argument("name", nargs="?"); s.set_defaults(f=cmd_playbook)
-    s = sub.add_parser("lesson", help="经验提议：propose \"一句话\" --tags 岗位 / list")
-    s.add_argument("action", choices=["propose", "list"]); s.add_argument("text", nargs="?", default="")
-    s.add_argument("--tags"); s.add_argument("--scope", default="本项目"); s.add_argument("--from", dest="sender"); s.set_defaults(f=cmd_lesson)
     s = sub.add_parser("batch"); s.add_argument("name", nargs="?", default=""); s.set_defaults(f=cmd_batch)
     a = ap.parse_args()
     a.f(a)

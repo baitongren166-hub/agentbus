@@ -155,47 +155,6 @@ def _deepseek_cost(before, after):
     return round(sum(max(b[k] - a[k] for k in g) for g in _accounts(common)), 4)
 
 
-def claude_usage():
-    """Claude 订阅额度的百分比读不到（登录凭证加密），退而求其次：从本机对话记录数最近 5 小时 / 7 天用了多少 token。
-    口径：tokens = 输入 + 输出 + 写缓存（真正新处理的量）；读缓存另算在 cache_read_*（命中缓存很便宜、量又大，混在一起会看不出实际消耗）。
-    同一条回复（message.id）会被记好几行、用量逐步更新：按 id 只算最后一次。只读本机文件，不调接口；解封后才会用到。"""
-    import glob as _g
-    now, last = time.time(), {}
-    for f in _g.glob(H("~/.claude/projects/*/*.jsonl")):
-        try:
-            if now - os.path.getmtime(f) > 7 * 86400:
-                continue
-            with open(f, encoding="utf-8", errors="ignore") as fh:
-                for i, l in enumerate(fh):
-                    if '"usage"' not in l or '"assistant"' not in l:
-                        continue
-                    try:
-                        d = json.loads(l)
-                    except json.JSONDecodeError:
-                        continue
-                    m = d.get("message") or {}
-                    u = m.get("usage") or {}
-                    t = _ts(d.get("timestamp"))
-                    if not isinstance(u, dict) or not t or now - t >= 7 * 86400:
-                        continue
-                    try:
-                        n = sum(int(u.get(k) or 0) for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens"))
-                        cr = int(u.get("cache_read_input_tokens") or 0)
-                    except (TypeError, ValueError):
-                        continue
-                    last[m.get("id") or f"{f}:{i}"] = (t, n, cr)
-        except OSError:
-            continue
-    h5 = d7 = c5 = c7 = 0
-    for t, n, cr in last.values():
-        d7 += n
-        c7 += cr
-        if now - t < 5 * 3600:
-            h5 += n
-            c5 += cr
-    return {"ok": True, "tokens_5h": h5, "tokens_7d": d7, "cache_read_5h": c5, "cache_read_7d": c7, "updated": now}
-
-
 def _gemini_like(root):
     """Gemini CLI（和从它分出来的 Qwen Code）：<root>/tmp/<项目>/chats/ 下的会话文件，每条回复带 tokens.total 和 timestamp。
     新版是 .jsonl（一行一条），旧版是 .json（{messages: [...]}）。"""
@@ -274,7 +233,6 @@ def workbuddy_usage():
 
 # 读不到剩余额度的队员：按身份自动找本机的用量记录（新装的 agent 有记录了就自动显示）
 LOCAL_USAGE = {
-    "claude": lambda: (lambda c: {**c, "unit": "tokens", "h5": c["tokens_5h"], "d7": c["tokens_7d"]})(claude_usage()),
     "qwen": lambda: _gemini_like("~/.qwen"),
     "codebuddy": workbuddy_usage,
 }

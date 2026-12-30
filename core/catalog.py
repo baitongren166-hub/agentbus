@@ -23,7 +23,6 @@ CATEGORIES = [
 
 LEVELS = {"prefer": "首选", "ok": "可用", "avoid": "不用"}
 
-# 能力标签：经验包里每一步写“需要什么能力”，按能力匹配到本机的 agent（第一期按外壳标，模型带来的能力以后叠加）
 CAPS = {"computer": "操控电脑", "browser": "操控浏览器", "image": "生图", "files": "读写文件", "code": "写代码",
         "web": "联网查资料", "vision": "看图", "long": "长文本", "cn": "中文写作", "cheap": "便宜跑批量"}
 

@@ -49,11 +49,31 @@
     if (hasActs(a)) return { kind: "act", i: beat % 3 === 2 ? ACT.social : ACT.rest };
     return { kind: "coffee" };
   }
+  // 只预读即将用到的小图。换图前保留当前姿势，避免冷加载时角色闪空。
+  function prepare(f, url) {
+    if (!url || f.sheet === url || f.pending?.url === url) return;
+    const img = new Image();
+    const next = f.pending = { url, img, ready: false };
+    img.src = url;
+    img.decode().then(() => {
+      if (f.pending !== next || figs.get(f.key) !== f) return;
+      next.ready = true;
+      paint(f); // 以此刻的动作和工位为准，过期的响应不会覆盖新姿势
+    }).catch(() => { if (f.pending === next) f.pending = null; });
+  }
+
   function paint(f) {
     const a = A(f.aid);
     if (!a) return;
     const m = look(f, a), sig = JSON.stringify(m) + (a.char || a.avatar || "");
     if (f.sig === sig) return;
+    const sheet = sm(m.kind === "act" ? a.frames.acts : (m.kind === "work" && a.frames?.work) || a.char);
+    if (f.sheet && sheet && f.sheet !== sheet) {
+      prepare(f, sheet);
+      if (!f.pending?.ready) return;
+    }
+    f.sheet = sheet;
+    f.pending = null;
     f.sig = sig;
     const ch = f.ch.style;
     f.node.dataset.look = m.kind;
@@ -72,7 +92,7 @@
     f.ch.innerHTML = "";
     if (m.kind !== "act") { ch.scale = ""; ch.translate = ""; }
     if (m.kind === "work" && a.frames && a.frames.work) { // 有打字动画帧的（Claude）
-      ch.backgroundImage = `url(${sm(a.frames.work)})`;
+      ch.backgroundImage = `url(${sheet})`;
       ch.backgroundSize = `${W * 4}px ${W * 2}px`;
       ch.setProperty("--end", `${-W * 4}px`);
       f.ch.className = "ch anim";
@@ -80,12 +100,12 @@
       const fit = a.frames.acts_fit || {};
       ch.scale = fit.scale || "";
       ch.translate = fit.dx ? `${(fit.dx * W / 512).toFixed(1)}px 0` : "";
-      ch.backgroundImage = `url(${sm(a.frames.acts)})`;
+      ch.backgroundImage = `url(${sheet})`;
       ch.backgroundSize = `${W * 6}px ${W * 2}px`;
       ch.backgroundPosition = `${-W * m.i}px 0`;
       f.ch.className = "ch act";
     } else {
-      ch.backgroundImage = `url(${sm(a.char)})`;
+      ch.backgroundImage = `url(${sheet})`;
       ch.backgroundSize = `${W * 3}px ${W * 2}px`;
       ch.backgroundPosition = `${-W * ({ work: 0, coffee: 1, sleep: 2 }[m.kind] ?? 1)}px 0`;
       f.ch.className = "ch";
@@ -121,13 +141,20 @@
   function describe(f, r) { // 文字只放在悬停提示里
     const a = A(f.aid);
     if (!a) return;
+    if (a.observed_only) {
+      f.external=true;
+      f.node.title=a.name+' · '+a.client_label;
+      f.node.classList.toggle("working",a.state==="working");
+      f.node.classList.toggle("lead",!!a.coordinating);
+      return;
+    }
     const run = S.running.find(x => x.agent === f.aid && x.room === r.id);
     const lead = f.aid === r.lead && (r.members || []).length > 1;
     f.node.classList.toggle("working", !f.leftAt && (a.state === "working" || a.state === "queued"));
     f.node.classList.toggle("queued", !f.leftAt && a.state === "queued");
     f.node.classList.toggle("lead", lead);
     const act = run ? (run.queued ? "排队：" + run.queued : run.task) : f.leftAt ? "干完了，歇会儿" : a.state === "working" ? ((a.acts && a.acts[0] && a.acts[0].plain) || "在干活") : "等队员交活";
-    f.node.title = `${lead ? "👑 " : ""}${a.name}${r.label ? "（" + r.label + "）" : ""}\n${act}${run ? "\n" + clock(Date.now() / 1000 - run.start) : ""}`;
+    f.node.title = `${a.client_label ? a.client_label + " · " : ""}${lead ? "👑 " : ""}${a.name}${r.label ? "（" + r.label + "）" : ""}\n${act}${run ? "\n" + clock(Date.now() / 1000 - run.start) : ""}`;
   }
 
   // ---------- 气泡（只用图标）、信封、临时连线 ----------
@@ -163,6 +190,8 @@
   function fly(from, to, glyph, cls, done) {
     const p = center(from), q = center(to);
     if (!p || !q) { done && done(); return; }
+    const receiver = figs.get(to);
+    if (receiver) prepare(receiver, sm(A(receiver.aid)?.frames?.acts));
     const b = el.getBoundingClientRect(), m = arc(p, q, 22);
     wires.setAttribute("viewBox", `0 0 ${Math.max(1, b.width)} ${Math.max(1, b.height)}`);
     const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
@@ -213,13 +242,18 @@
     S = state; dock = opts.dock || "top"; edge = opts.edge || "top"; only = opts.office || null; idleLead = opts.idleLead || null;
     el.dataset.dock = dock; el.dataset.edge = edge;
     let list = (S.rooms || []).filter(r => !only || (r.lead || "") === only);
+    for (const local of S.agents.filter(a=>a.observed_only && (a.foreground||a.in_use))) {
+      if (!only && !list.some(r=>r.members.includes(local.id))) {
+        list.push({id:"desktop:"+local.id,lead:null,members:[local.id],idle:local.state!=="working"&&!local.coordinating,label:local.name});
+      }
+    }
     // 没人干活、也没人在歇着：主位趴在那儿睡觉（小人样式没有球，总得有个能点的人）
     if (!list.length && idleLead && ![...figs.values()].some(f => !f.idle)) list = [{ id: "idle", lead: idleLead, members: [idleLead], idle: true }];
     const now = Date.now(), want = new Set();
     list.forEach(r => r.members.forEach(aid => want.add(keyOf(r.id, aid))));
     for (const [key, f] of [...figs]) {
       if (want.has(key)) { f.leftAt = 0; f.byeSaid = false; f.node.classList.remove("leave"); continue; }
-      if (f.idle) { remove(f); continue; } // 睡觉的主位：有人开工就直接让位，不用歇
+      if (f.idle || f.external) { remove(f); continue; } // 睡觉的主位：有人开工就直接让位，不用歇
       if (!f.leftAt) f.leftAt = now;
       const t = now - f.leftAt;
       if (t > LINGER) { remove(f); continue; }
@@ -238,6 +272,7 @@
       members.sort((p, q) => (p === r.lead ? -1 : q === r.lead ? 1 : 0)).forEach((aid, j) => {
         const f = figure(rid, aid);
         f.idle = !!r.idle;
+        f.node.classList.toggle("sleeping", f.idle);
         const kids = [...x.cast.children].filter(n => !n.classList.contains("gone"));
         if (kids[j] !== f.node) x.cast.insertBefore(f.node, kids[j] || null);
         describe(f, r);
@@ -253,7 +288,7 @@
   }
 
   // 歇着的小人要按时间换姿势、到点退场：没有新状态推过来时也要自己走表
-  setInterval(() => { if (S && el.isConnected && [...figs.values()].some(f => f.leftAt || !f.node.classList.contains("working"))) sync(S, { dock, edge, office: only, idleLead }); }, 1000);
+  setInterval(() => { if (S && el.isConnected && [...figs.values()].some(f => !f.idle && (f.leftAt || !f.node.classList.contains("working")))) sync(S, { dock, edge, office: only, idleLead }); }, 1000);
 
-  window.ABStage = { el, sync, effect, busy: () => figs.size > 0 };
+  window.ABStage = { el, sync, effect, busy: () => el.isConnected && [...figs.values()].some(f => !f.idle) };
 })();

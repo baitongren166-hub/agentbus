@@ -155,6 +155,78 @@ def kill_job(rec):
     return hit
 
 
+SHARED_SERVICES = ("serve --service", "opencode-pty daemon")  # 派活时顺手拉起、几单共用的后台服务：不跟着某一单停（会话走服务端中止）
+
+
+def descendants(roots):
+    """这些进程底下的全部子孙（按当下的进程表；setsid 出去换了进程组的也在）。不含 roots 自己和几单共用的后台服务。"""
+    if IS_WIN:
+        return []
+    try:
+        out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,command="], capture_output=True, text=True, errors="replace", timeout=15).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    kids, cmd = {}, {}
+    for l in out.splitlines():
+        f = l.split(None, 2)
+        if len(f) >= 2 and f[0].isdigit() and f[1].isdigit():
+            kids.setdefault(int(f[1]), []).append(int(f[0]))
+            cmd[int(f[0])] = f[2] if len(f) > 2 else ""
+    found, todo = [], [int(r) for r in roots if r]
+    while todo:
+        for k in kids.get(todo.pop(), []):
+            if k not in found and k != os.getpid() and not any(x in cmd.get(k, "") for x in SHARED_SERVICES):
+                found.append(k)
+                todo.append(k)
+    return [k for k in found if not any(x in cmd.get(k, "") for x in SHARED_SERVICES)]
+
+
+def kill_pids(pids, grace=2):
+    """SIGTERM，grace 秒后还活着的 SIGKILL。返回最后还活着的。"""
+    import signal
+    alive = [p for p in pids if pid_alive(p)]
+    for pid in alive:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    if alive:
+        time.sleep(grace)
+        for pid in alive:
+            if pid_alive(pid):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        time.sleep(0.3)
+    return [p for p in alive if pid_alive(p)]
+
+
+def tagged_pids(tag):
+    """环境变量里带着 AGENTBUS_RUN=<tag> 的进程（这单派活起的，连 setsid / nohup 出去、脱离了进程组的也算）。
+    不含自己，也不含几单共用的后台服务（SHARED_SERVICES）。"""
+    if IS_WIN or not tag:
+        return []
+    if IS_MAC:
+        import jobguard
+        return list(jobguard.tagged(tag))
+    import re
+    pat = re.compile(r"(?:^|\s)AGENTBUS_RUN=" + re.escape(tag) + r"(?:\s|$)")
+    try:
+        out = subprocess.run(["ps", "-axEww", "-o", "pid=,command="], capture_output=True, text=True, errors="replace", timeout=15).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    me = os.getpid()
+    return [int(pid) for pid, _, rest in (l.strip().partition(" ") for l in out.splitlines())
+            if pid.isdigit() and int(pid) != me and pat.search(rest) and not any(x in rest for x in SHARED_SERVICES)]
+
+
+def kill_tagged(tag, grace=2):
+    """停掉这单派活起的全部进程（读得到环境变量的那些）。返回停完还剩下的 pid（应该是空的）。"""
+    kill_pids(tagged_pids(tag), grace)
+    return tagged_pids(tag)
+
+
 def run_tree(argv, timeout, **kw):
     """像 subprocess.run(capture_output=True, text=True)，但超时时整组（连孙子进程）一起杀掉。"""
     p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True, **kw, **group_kwargs())
@@ -354,9 +426,12 @@ def open_url(url):
         webbrowser.open(url)
 
 
-def open_terminal(cwd, command, gate=None):
+def open_terminal(cwd, command, gate=None, *, env=None):
     """打开终端运行命令。接管时等派活进程停止后才继续。"""
     import shlex
+    env=env or {}
+    if set(env)-{"CODEX_HOME","CODEX_SQLITE_HOME","AGENTBUS_CODEX_WORKER","AGENTBUS_DEPTH"}:
+        raise ValueError("不支持的终端变量")
     if IS_WIN:
         def literal(value):
             return "'" + str(value).replace("'", "''") + "'"
@@ -367,6 +442,7 @@ def open_terminal(cwd, command, gate=None):
             script += (f"for ($i=0; $i -lt 30 -and !(Test-Path -LiteralPath {path}); $i++) {{ Start-Sleep 1 }}; "
                        f"if (!(Test-Path -LiteralPath {path})) {{ Write-Host 'AgentBus takeover timed out'; return }}; "
                        f"Remove-Item -LiteralPath {path}; ")
+        script += "".join(f"$env:{k}={literal(v)}; " for k,v in env.items())
         script += command if isinstance(command, str) else "& " + " ".join(map(literal, command))
         encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
         shell = ["powershell.exe", "-NoLogo", "-NoExit", "-EncodedCommand", encoded]
@@ -376,6 +452,8 @@ def open_terminal(cwd, command, gate=None):
             subprocess.Popen(shell, creationflags=subprocess.CREATE_NEW_CONSOLE)
         return
     line = command if isinstance(command, str) else shlex.join(command)
+    if env:
+        line=shlex.join(["/usr/bin/env",*(f"{k}={v}" for k,v in env.items())])+" "+line
     if gate:
         path = shlex.quote(str(gate))
         line = (f'for i in {{1..30}}; do [ -f {path} ] && break; sleep 1; done; '

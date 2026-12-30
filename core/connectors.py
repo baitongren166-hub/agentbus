@@ -75,19 +75,22 @@ def _state(update=None):
     return st
 
 
-def _settings_hooks(path, agent, matcher_session="startup|clear"):
-    """Claude Code / CodeBuddy / WorkBuddy 同一种 settings.json：hooks.<事件> = [{matcher?, hooks: [{type, command, timeout}]}]"""
+def _settings_hooks(path, agent, matcher_session="startup|clear", tool=False):
+    """Claude Code / CodeBuddy / WorkBuddy 同一种 settings.json：hooks.<事件> = [{matcher?, hooks: [{type, command, timeout}]}]
+    tool=True（Claude Code）：再装 PostToolUse，每次用完工具把协作板上别人的新消息塞进来（干活中途也收得到）。"""
+    evs = (("SessionStart", "session", {"matcher": matcher_session} if matcher_session else {}), ("UserPromptSubmit", "prompt", {})) + ((("PostToolUse", "tool", {}),) if tool else ())
+
     def install(d, dry=False):
         hk = d.setdefault("hooks", {})
-        for ev, event, extra in (("SessionStart", "session", {"matcher": matcher_session} if matcher_session else {}), ("UserPromptSubmit", "prompt", {})):
+        for ev, event, extra in evs:
             groups = _strip_groups(hk.get(ev), lambda h: ours(h.get("command")))
-            groups.append({**extra, "hooks": [{"type": "command", "command": hook_cmd(event, agent), "timeout": 20 if event == "prompt" else 10}]})
+            groups.append({**extra, "hooks": [{"type": "command", "command": hook_cmd(event, agent), "timeout": {"prompt": 20, "tool": 5}.get(event, 10)}]})
             hk[ev] = groups
         return d
 
     def remove(d):
         hk = d.get("hooks") or {}
-        for ev in ("SessionStart", "UserPromptSubmit"):
+        for ev in ("SessionStart", "UserPromptSubmit", "PostToolUse"):
             if ev in hk:
                 hk[ev] = _strip_groups(hk[ev], lambda h: ours(h.get("command")))
                 if not hk[ev]:
@@ -193,7 +196,6 @@ def _codex(path):
 # ---------- 清单 ----------
 # exists：这台电脑上装没装这家（目录或命令在就算）；hook：怎么装钩子（None = 没有可靠的一键方式，走手动 / 口令兜底）
 CONNECTORS = {
-    "claude": {"name": "Claude Code", "exists": ["~/.claude"], "hook": lambda: _settings_hooks("~/.claude/settings.json", "claude", None)},
     "codex": {"name": "Codex（桌面 / 命令行）", "exists": ["~/.codex"], "hook": lambda: _codex("~/.codex/config.toml")},
     "zcode": {"name": "ZCode", "exists": ["~/.zcode"], "hook": lambda: _zcode("~/.zcode/cli/config.json")},
     "codebuddy": {"name": "WorkBuddy", "exists": ["~/.workbuddy"], "hook": lambda: _settings_hooks("~/.workbuddy/settings.json", "codebuddy")},

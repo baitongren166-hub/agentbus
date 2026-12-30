@@ -639,6 +639,9 @@ def on_message(ev):
     if not project:
         send(m["chat_id"], "text", "这个群还没对应项目。私聊我选项目，我会给项目建好群。")
         return
+    if REQ.match(text.strip()):
+        send(m["chat_id"], "text", _record_req(project, text, "飞书项目群"))
+        return
     key = m.get("root_id") or m["message_id"]
     if key not in st["chats"]:  # 群里直接发的一句话（或回复了不认识的消息）：开一个新聊天
         if text.strip() == "新聊天":
@@ -681,8 +684,26 @@ def on_p2p(m, text):
         to("interactive", _bill_card())
     elif t in ("出门", "出门模式"):
         to("interactive", _toggle_away())
+    elif REQ.match(t):
+        from config import current_project
+        to("text", _record_req(current_project() or None, t, "飞书私聊"))
     else:
         to("interactive", _pick_card())
+
+
+REQ = re.compile(r"^需求[\s：:]")
+
+
+def _record_req(project_name, text, source):
+    """「需求 …」开头的消息：客户新要求的原话记进项目的需求台账，主位接入时会看到、负责拆条。返回回给主人的话。"""
+    import reqs
+    from config import project
+    try:
+        name, _, _, batch = project(project_name)
+        rid = reqs.record(REQ.sub("", text.strip()).lstrip(" ：:"), source, batch, project_name)
+        return f"记进「{name}」的需求台账了（{rid}{'，批次 ' + batch if batch else ''}）。主位下次接入会拆成条目，矛盾的会来问你。"
+    except (ValueError, SystemExit) as e:
+        return f"没记上：{e}"
 
 
 def _root(project):
@@ -949,9 +970,12 @@ def _group_for(project, mode, lead=None):
 
 def _find_or_create_group(project, mode, lead):
     st = state()
-    for cid, m in (st.get("gmeta") or {}).items():
+    for cid, m in list((st.get("gmeta") or {}).items()):
         if m.get("project") == project and m.get("mode") == mode and (mode != "lead" or m.get("lead") == lead):
-            return cid
+            if _rejoin(cid, st["owner"]):
+                return cid
+            # 群已经解散、或者拉不回主人：忘掉这个群，下面重新建一个
+            update(lambda s: (s["groups"].pop(cid, None), s.setdefault("gmeta", {}).pop(cid, None)))
     m = {"project": project, "mode": mode, "lead": lead if mode == "lead" else None, "members": _talkers(project) if mode == "talk" else None}
     d = api("POST", "/open-apis/im/v1/chats", {"name": _group_name(m), "user_id_list": [st["owner"]],
                                                "group_message_type": "thread", "description": f"agentbus 项目：{project}"},
@@ -964,6 +988,19 @@ def _find_or_create_group(project, mode, lead):
         except (ImportError, OSError, ValueError, RuntimeError):
             LOG.warning("没能设置飞书群头像")
     return cid
+
+
+def _rejoin(cid, owner):
+    """主人退过这个群（或者群被解散了）：还在的群就把主人拉回来；群没了返回 False。"""
+    if (api("GET", f"/open-apis/im/v1/chats/{cid}") or {}).get("code"):
+        return False
+    mem = api("GET", f"/open-apis/im/v1/chats/{cid}/members", params={"member_id_type": "open_id", "page_size": 100})
+    if (mem or {}).get("code"):
+        return True  # 查不了成员就当主人还在，别因为一次接口出错就另建一个群
+    if owner in [x.get("member_id") for x in ((mem.get("data") or {}).get("items") or [])]:
+        return True
+    r = api("POST", f"/open-apis/im/v1/chats/{cid}/members", {"id_list": [owner]}, {"member_id_type": "open_id"})
+    return not (r or {}).get("code")
 
 
 def _brand_group(cid):
@@ -995,8 +1032,10 @@ def _welcome_card(cid):
 def _new_chat(project, chat_id, key, mode="lead", lead=None):
     c = {"project": project, "chat_id": chat_id, "mode": mode, "lead": lead or _group_lead(project), "conv": "fs-" + secrets.token_hex(5)[:9],
          "channel": None, "t": time.time()}
-    update(lambda s: (s["chats"].__setitem__(key, c), s.update(last_project=project)))
-    return c
+    def ensure(s):
+        s["last_project"] = project
+        return s["chats"].setdefault(key, c)
+    return update(ensure)
 
 
 def _post_new_chat(project):
@@ -1061,7 +1100,9 @@ def _head(key, mid=None):
     c = state()["chats"][key]
     m = _gmeta(c["chat_id"])
     body = "这个群的模式和主位是固定的。要换：私聊机器人，选项目后选别的模式或主位，进对应的群。"
-    card = _card(_group_name({**m, "lead": c["lead"]}), body, MODE_COLOR[c["mode"]], icon=_face(c["lead"]) if c["mode"] == "lead" else _bus_icon())
+    card = _card(_group_name({**m, "lead": c["lead"]}), body, MODE_COLOR[c["mode"]],
+                 _handoff_buttons(key, c) if c["mode"] == "lead" else None,
+                 icon=_face(c["lead"]) if c["mode"] == "lead" else _bus_icon())
     if mid:
         patch_card(mid, card)
     else:
@@ -1225,8 +1266,9 @@ def _name(aid):
 def _team():
     """能派活的队员：和 agentbus 界面上看到的一致（隐藏的杂活号、封印的、只能传话的不列）。"""
     shown = _agents()
-    return [aid for aid, a in agents_dict(load_config()).items() if not sealed(a) and not a.get("hidden") and a.get("run")
-            and a.get("billing") != "manual" and (not shown or aid in shown)]
+    # Claude 无论封没封印都不列：除了主人本人，任何流程都不碰 Claude
+    return [aid for aid, a in agents_dict(load_config()).items() if aid != "claude" and a.get("run") != "claude" and not sealed(a)
+            and not a.get("hidden") and a.get("run") and a.get("billing") != "manual" and (not shown or aid in shown)]
 
 
 # ---------- 头像、图片 ----------
@@ -1375,9 +1417,121 @@ JOIN = ("（这是主人在飞书上新开的对话窗口，主人在手机上�
         "没有这个工具就在终端运行 `agentbus hello --agent {lead}`。然后照握手信息干活。）")
 
 
+def _handoff_buttons(key, c, buttons=None):
+    return [*(buttons or []), {"label": "回电脑接手", "value": {"act": "handoff", "key": key, "conv": c["conv"]}}]
+
+
+def _topic_session(c, job=None):
+    from agentbus import sess_key
+    from config import project
+    import jobs
+    try:
+        _, root, bus, _ = project(c["project"])
+    except SystemExit:
+        return None, None
+    sid = load_json(bus / "sessions.json", {}).get(sess_key(c["lead"], c["conv"]))
+    if not sid and job and job.get("conv") == c["conv"]:
+        for f in jobs.RUNNING.glob("*.json"):
+            rec = jobs.find(f.stem)
+            if rec and rec.get("job") == job["job"]:
+                sid = jobs.session_of(rec)
+                break
+    return root, sid
+
+
+def _codex_session_details(sid):
+    import sqlite3
+    from contextlib import closing
+    db = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser() / "state_5.sqlite"
+    try:
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as conn:
+            return conn.execute("SELECT COALESCE(NULLIF(t.name, ''),t.title),p.name FROM threads t "
+                                "LEFT JOIN projects p ON p.id=t.project_id WHERE t.id=?", (sid,)).fetchone() or ("", "")
+    except (sqlite3.Error, OSError):
+        return "", ""
+
+
+def _handoff_card(c, job=None):
+    from html import escape
+    from shlex import join, quote
+    from agentbus import _dsh_headless, _utf16_title
+    from config import doubao_cli_cmd
+    from jobs import resume_cmd
+
+    def md(text):
+        return re.sub(r"([\[\]*_`~])", r"\\\1", escape(str(text), quote=False))
+
+    root, sid = _topic_session(c, job)
+    if not root:
+        return _card("回电脑接手", "本机找不到这个项目。", "indigo")
+    if not sid:
+        return _card("回电脑接手", "这个话题还没开始。", "indigo")
+    lead = c["lead"]
+    kind = (agents_dict(load_config(c["project"])).get(lead) or {}).get("run")
+    title = c.get("topic_title") or sid
+    project = root.name
+    cmd = resume_cmd(kind, sid)
+    body = ""
+    if kind == "codex":
+        actual_title, project = _codex_session_details(sid)
+        title = actual_title or title
+        body = (f"打开 Codex → 项目「{md(project)}」→ 会话「{md(title)}」" if project
+                else f"打开 Codex → 搜索会话「{md(title)}」")
+        if re.fullmatch(r"[0-9a-fA-F-]{36}", sid):
+            uri = f"codex://threads/{sid}"
+            body += f"\n[在 Codex 打开会话]({uri})"
+            cmd = ["open", uri] if sys.platform == "darwin" else ["codex", "resume", "--include-non-interactive", sid]
+    elif kind == "opencode":
+        body = f"打开 OpenCode → 项目「{md(project)}」→ 会话「{md(title)}」"
+    elif kind == "doubao":
+        title = _utf16_title(title)
+        body = f"打开豆包工作 → 项目「{md(project)}」或最近会话 → 会话「{md(title)}」"
+        cli = doubao_cli_cmd()
+        cmd = [*(cli[:-1] or ["doubao"]), "--platform", "work", "sessions", "open", sid]
+    elif kind == "agy":
+        body = "在终端打开 Antigravity 的原会话。需要浏览器界面时，在命令末尾加 `--remote-control`。"
+    elif kind == "zcode":
+        cmd = [*cmd, "--cwd", str(root)]
+        body = f"在终端续聊。你也可以在 ZCode 添加项目目录「{md(project)}」，再查看该项目里是否显示这条会话。"
+    elif kind == "codebuddy":
+        body = "在终端打开 CodeBuddy CLI 的原会话。"
+    elif kind == "dsh":
+        exe = _dsh_headless() or "dsh"
+        cmd = [exe, "headless", "--session-id", sid, "替换成你要接着说的话"]
+        body = "把命令最后一句换成你要接着说的话，再在终端运行。"
+    if cmd:
+        command = f"cd {quote(str(root))} && {join(cmd)}"
+    else:
+        body = "在电脑用 AgentBus 继续这个话题的原会话，运行命令前替换最后一句。"
+        command = (f"cd {quote(str(root))} && AGENTBUS_CONV={quote(c['conv'])} "
+                   + join(["agentbus", "-p", c["project"], "ask", lead, "替换成你要接着说的话"]))
+    if job:
+        body += "\n等飞书这一轮结束后，再在电脑上续聊。"
+    # 四个以上反引号作为围栏，路径或参数里的反引号仍可原样复制。
+    fence = "`" * max(3, 1 + max((len(m) for m in re.findall(r"`+", command)), default=0))
+    return _card("回电脑接手", color="indigo", elements=[
+        _md(body + f"\n会话 ID {md(sid)}"),
+        _md(f"{fence}sh\n{command}\n{fence}"),
+    ])
+
+
+def _send_handoff(key, conv, chat_id):
+    st = state()
+    c = st["chats"].get(key)
+    if c and c["mode"] == "lead" and c["conv"] == conv and c["chat_id"] == chat_id:
+        reply(key, "interactive", _handoff_card(c, st["lead_job"].get(key)))
+
+
 def wake_lead(key, owner=None, files=None, echo=None):
     item = {"kind": "owner", "text": owner, "files": [f["path"] for f in files or []]} if owner is not None else {"kind": "echo", "text": echo}
-    update(lambda s: s["queue"].setdefault(key, []).append(item))
+    def enqueue(s):
+        c = s["chats"][key]
+        if owner is not None and not c.get("topic_title"):
+            first = re.split(r"[\n。！？!?；;]|\.(?=\s|$)", owner.strip(), maxsplit=1)[0].strip() or owner.strip() or "附件"
+            first = " ".join(first.split())
+            c["topic_title"] = first if len(first) <= 36 else first[:35].rstrip() + "…"
+        s["queue"].setdefault(key, []).append(item)
+    update(enqueue)
     _kick(key)
 
 
@@ -1405,10 +1559,10 @@ def _kick(key, retry_job=None):
             parts.append(item["text"] + "".join(f"\n附件：{f}" for f in item.get("files") or []))
         error = None
         try:
-            jid = mcp_server.start_job({"agent": c["lead"], "task": "\n\n".join(parts), "new": not c.get("briefed"),
-                                        "project": c["project"], "allow_credits": bool(retry_job)},
+            jid = mcp_server.start_job({"agent": c["lead"], "task": "\n\n".join(parts), "new": False,
+                                        "project": c["project"], "title": c.get("topic_title"), "allow_credits": bool(retry_job)},
                                        env_extra={"AGENTBUS_CONV": c["conv"], "AGENTBUS_WINDOW": "1", "AGENTBUS_FEISHU": key,
-                                                  "AGENTBUS_SELF": "user"},
+                                                  "AGENTBUS_SELF": "user", "AGENTBUS_TOPIC_TITLE": c.get("topic_title") or ""},
                                        cwd=_root(c["project"]))
         except (OSError, ValueError) as e:
             error = e
@@ -1429,13 +1583,13 @@ def _kick(key, retry_job=None):
             update(started)
     if error is not None:
         reply(key, "interactive", _card(f"{_name(c['lead'])} 没接上", "没能启动工单，请在电脑上检查队员或项目状态。", "red",
-                                        icon=_face(c["lead"])))
+                                        _handoff_buttons(key, c), icon=_face(c["lead"])))
         return
     echo_only = all(item["kind"] == "echo" for item in items)
     card = None
     try:
         card = reply(key, "interactive", _card(_name(c["lead"]), "<font color='grey'>" + ("队员交活了，核对中…" if echo_only else "在想…") + "</font>",
-                                               "indigo", icon=_face(c["lead"])))
+                                               "indigo", _handoff_buttons(key, c), icon=_face(c["lead"])))
     finally:
         def set_card(ss):
             job = ss["lead_job"].get(key)
@@ -1482,7 +1636,7 @@ def _lead_done(key, lj):
     except (ImportError, OSError, ValueError, RuntimeError):
         strip = None
         LOG.warning("没能生成飞书消耗条")
-    mid = lj.get("card") or reply(key, "interactive", _card(title, body_md, color, btns, icon=_face(c["lead"])))
+    mid = lj.get("card") or reply(key, "interactive", _card(title, body_md, color, _handoff_buttons(key, c, btns), icon=_face(c["lead"])))
     # 这张卡片就是主位最新的一条回复：它派的活的进度、这一轮的消耗都挂在它下面；上一张下面已经结束的进度清掉
     update(lambda s: (s["chats"][key].update(last={"card": mid, "title": title, "text": body_md, "color": color, "strip": strip, "buttons": btns},
                                              billed=time.time(), briefed=ok or c.get("briefed")),
@@ -1529,7 +1683,7 @@ def _live(key, c, lj, prog, force=False):
         return
     seen.update(t=time.time(), md=md)
     els = [{"tag": "hr"}, {"tag": "markdown", "content": "\n".join(lines)}] if lines else []
-    patch_card(lj["card"], _card(_name(c["lead"]), md, "indigo", icon=_face(c["lead"]), elements=els,
+    patch_card(lj["card"], _card(_name(c["lead"]), md, "indigo", _handoff_buttons(key, c), icon=_face(c["lead"]), elements=els,
                                  sub=f"干活中 · {mins:.0f} 分钟" if mins >= 1 else "干活中"))
 
 
@@ -1562,7 +1716,9 @@ def _render(key, btns=None):
             lines.append(f"{'✅' if v['state'] == 'ok' else '❌'} {what}　<font color='grey'>{mins:.1f} 分钟，交给主位核对</font>")
     els = ([{"tag": "hr"}, {"tag": "markdown", "content": "\n".join(lines)}] if lines else []) + \
           ([_pic(last["strip"])] if last.get("strip") else [])
-    patch_card(last["card"], _card(last["title"], last["text"], last["color"], btns if btns is not None else last.get("buttons"), icon=_face(c["lead"]), elements=els))
+    buttons = btns if btns is not None else last.get("buttons")
+    patch_card(last["card"], _card(last["title"], last["text"], last["color"], _handoff_buttons(key, c, buttons),
+                                  icon=_face(c["lead"]), elements=els))
 
 
 def _watch_lead(key, c):
@@ -1605,8 +1761,15 @@ def _watch_lead(key, c):
     if changed:
         _render(key)
     rs = [r for r in agentbus.unseen_results(me="conv:" + c["conv"][:12]) if r.get("frm") != "user"]
-    if rs:
-        wake_lead(key, echo="[agentbus 回音] 你派出去的活有新结果，先处理再继续：\n" + "\n\n".join(agentbus._result_text(r) for r in rs))
+    import desk
+    lead=c.get("lead")
+    if not lead or sealed(lead):
+        return
+    groups=desk.query_groups(lead,c["conv"][:12])
+    coalesced,_=desk.summary(groups,automatic=True)
+    if rs or coalesced:
+        body="\n".join(x for x in [coalesced,*[agentbus._result_text(r) for r in rs]] if x)
+        wake_lead(key,echo="[agentbus 回音] "+body.split("若当前客户端支持后台等待")[0].rstrip("，。"))
     elif st["queue"].get(key):
         _kick(key)
 
@@ -1657,6 +1820,13 @@ def _on_card(ev):
     form = action.get("form_value") or {}
     dm = (ev.get("context") or {}).get("open_chat_id")
     act = v.get("act")
+    if act == "handoff":
+        key, conv = v.get("key"), v.get("conv")
+        c = st["chats"].get(key)
+        if not c or c["mode"] != "lead" or c["conv"] != conv or c["chat_id"] != dm:
+            return {"toast": {"type": "info", "content": "这个按钮过期了"}}
+        threading.Thread(target=_guard, args=(_send_handoff, key, conv, dm), daemon=True).start()
+        return {"toast": {"type": "success", "content": "正在查看原会话"}}
     jobs = {"open": (_open, v.get("path"), dm), "create": (_new_project, form.get("pname"), v.get("parent") or form.get("parent"), dm), "cd": (None,),
             "quota": (lambda d: send(d, "interactive", _quota_card()), dm), "bill": (lambda d: send(d, "interactive", _bill_card()), dm),
             "mode": (_set_mode, v.get("key"), v.get("mode")), "lead": (_set_lead, v.get("key"), v.get("lead")),

@@ -19,6 +19,11 @@
     "allow-hud-place",
     "allow-hud-snap",
     "allow-hud-through",
-    "allow-hud-beat"
+    "allow-hud-beat",
+    "allow-hud-material",
+    "allow-hud-glass",
+    "allow-main-material",
+    "core:window:allow-start-dragging",
+    "core:window:allow-toggle-maximize"
   ]
 }

@@ -4,17 +4,39 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>agentbus 悬浮窗</title>
+<link rel="icon" href="assets/app-icon-128.png?v=cats1">
 <link rel="stylesheet" href="hud.css">
+<link rel="stylesheet" href="desk.css">
+<link rel="stylesheet" href="capsule.css">
+<link rel="stylesheet" href="spend.css">
+<link rel="stylesheet" href="ask.css">
+<link rel="stylesheet" href="material.css">
 </head>
 <body data-dock="top">
 <div class="island" id="island" role="region" aria-label="agentbus 悬浮窗">
-  <div class="row" id="row"><div id="ask"></div><button class="pill" id="pill" aria-expanded="false" aria-label="展开悬浮窗"></button><div id="troupe"></div></div>
+  <div class="row" id="row">
+    <div id="ask"></div>
+    <div id="dk-toast" class="dk-toast" hidden>
+      <button class="dk-toast-text" aria-live="polite"></button>
+      <button class="dk-toast-close" title="收起提醒" aria-label="收起提醒" hidden>×</button>
+    </div>
+    <button class="pill" id="pill" aria-expanded="false" aria-label="展开悬浮窗"></button>
+    <div id="troupe"></div>
+  </div>
   <div class="panel" id="panel"></div>
 </div>
-<div id="peek" hidden></div>
+<div id="focus-peek" class="peek-wing" data-side="l" hidden></div>
+<div id="peek" class="peek-wing" hidden></div>
+<section id="focus-dropdown" aria-label="详情" role="dialog" tabindex="-1" hidden></section>
 <script src="i18n/en.js"></script>
 <script src="shared.js"></script>
+<script src="figure.js"></script>
+<script src="capsule.js"></script>
+<script src="spend.js"></script>
+<script src="ask.js"></script>
+<script src="desk.js"></script>
 <script src="hud-stage.js"></script>
+<script src="wave.js"></script>
 <script src="hud.js"></script>
 </body>
 </html>

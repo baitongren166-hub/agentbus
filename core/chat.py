@@ -205,7 +205,7 @@ def display_messages(messages):
 
 
 def mentions(text, cfg=None):
-    """消息里 @ 了谁：认 agent id 和名字（@GPT、@codex、@zcode、@小深…），@所有人 = 战备里的所有队员。"""
+    """消息里 @ 了谁：认 agent id 和名字（@GPT、@codex、@zcode、@豆包…），@所有人 = 战备里的所有队员。"""
     cfg = cfg or load_config()
     agents = agents_dict(cfg)
     keys = []

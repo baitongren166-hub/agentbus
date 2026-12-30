@@ -16,7 +16,6 @@ import config
 import feishu
 import mcp_server
 import pf
-import playbook
 
 
 class FeishuReviewTest(unittest.TestCase):
@@ -159,22 +158,6 @@ class FeishuReviewTest(unittest.TestCase):
         self.assertEqual(checks[0]["name"], "代理")
         self.assertFalse(checks[0]["ok"])
         self.assertNotIn(fixture_marker, str(checks))
-
-    def test_playbook_excludes_scripts_outside_project_and_hidden_configs(self):
-        project = self.root / "project"
-        project.mkdir()
-        (self.root / "outside.py").write_text("outside")
-        (project / ".config.json").write_text("{}")
-        (project / "inside.py").write_text("inside")
-        try:
-            (project / "linked.py").symlink_to(self.root / "outside.py")
-        except OSError:
-            if os.name != "nt":
-                raise
-        pb = {"steps": [], "workflow": "`../outside.py` `.config.json` `inside.py` `linked.py`", "lessons": []}
-        with patch.object(playbook, "_installed_skills", return_value={}), patch.object(playbook, "_installed_mcps", return_value=set()):
-            reqs = playbook.scan_requires(pb, project)
-        self.assertEqual([r["name"] for r in reqs if r.get("bundled")], ["inside.py"])
 
     def test_proxy_keeps_local_bypass_when_environment_already_has_a_proxy(self):
         with patch.object(pf, "IS_MAC", False), patch.object(pf, "IS_WIN", False),                 patch.dict(os.environ, {"HTTPS_PROXY": "http://proxy.example", "no_proxy": "internal.example"}, clear=True):

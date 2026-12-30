@@ -1,6 +1,6 @@
 // agentbus 桌面应用：
 //   悬浮窗（hud）— 挂在屏幕顶部或侧边、永远置顶，派活时自己弹出来；
-//   主窗口（main）— 基地 / 队员 / 技能 / 任务 / 战报 / 设置，平时藏着，从悬浮窗或菜单栏打开。
+//   主窗口（main）— 记录 / 消耗 / 专注 / 项目 / 记忆 / 队员 / 设置，平时藏着，从悬浮窗或菜单栏打开。
 // 界面和数据都在本地服务（core/service.py，127.0.0.1:8790）里，Claude 右侧浏览器打开同一个地址。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -126,7 +126,7 @@ fn refresh_bundled_service(app: &AppHandle) {
     }
 }
 
-/// 服务没开就开一个。服务单独跑（不跟着应用退出），Claude 的浏览器和命令行随时能连。
+/// 服务没开就开一个。服务单独跑（不跟着应用退出），应用和命令行随时能连。
 fn ensure_service(app: &AppHandle) {
     if service_listening() {
         return;
@@ -138,8 +138,8 @@ fn ensure_service(app: &AppHandle) {
             return;
         }
     }
-    // 发布版优先使用自己的服务，只有显式指定 AGENTBUS_CORE 才覆盖。
-    let dev = std::env::var_os("AGENTBUS_CORE").map(|p| PathBuf::from(p).join("service.py")).filter(|p| p.is_file());
+    // 先找源码（开发机上 ~/agentbus/core，改了代码立刻生效），没有再用应用里打包好的服务程序（发布版）
+    let dev = service_script(app).filter(|p| !p.starts_with(app.path().resource_dir().unwrap_or_default()));
     let mut cmd = if let Some(script) = dev {
         let mut c = python_cmd();
         c.arg(&script).arg("8790");
@@ -192,12 +192,19 @@ fn show_main(app: &AppHandle, page: Option<&str>) {
         return;
     }
     let url: tauri::Url = format!("{URL}{hash}").parse().unwrap();
-    if let Ok(w) = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
+    let b = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         .title("agentbus")
         .inner_size(1360.0, 900.0)
-        .min_inner_size(420.0, 560.0)
-        .build()
-    {
+        .min_inner_size(420.0, 560.0);
+    // 内容一直铺到窗口顶，红绿灯浮在左上角；窗口本身透明，底下由系统材质垫着
+    #[cfg(target_os = "macos")]
+    let b = b.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true).transparent(true);
+    if let Ok(w) = b.build() {
+        // 页面还没出来、或者服务没开时，先垫磨砂，别留一个看不见的窗口
+        #[cfg(target_os = "macos")]
+        if let Ok(ns) = w.ns_window() {
+            glass::cover(ns.cast(), "frost");
+        }
         let _ = w.set_focus();
     }
 }
@@ -355,20 +362,72 @@ fn press_count() -> u64 {
     0
 }
 
+/// 悬浮窗挪过、变过大小、显示或藏起：下一轮重新问一次位置
+static HUD_MOVED: AtomicBool = AtomicBool::new(true);
+
+/// 全局光标，单位是点，左上角为原点。直接问系统，不经过主线程
+#[cfg(target_os = "macos")]
+fn cursor_point(_app: &AppHandle, _scale: f64) -> Option<(f64, f64)> {
+    use std::ffi::c_void;
+    #[repr(C)]
+    struct Point { x: f64, y: f64 }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventCreate(source: *const c_void) -> *const c_void;
+        fn CGEventGetLocation(event: *const c_void) -> Point;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(x: *const c_void);
+    }
+    unsafe {
+        let e = CGEventCreate(std::ptr::null());
+        if e.is_null() {
+            return None;
+        }
+        let p = CGEventGetLocation(e);
+        CFRelease(e);
+        Some((p.x, p.y))
+    }
+}
+#[cfg(not(target_os = "macos"))]
+fn cursor_point(app: &AppHandle, scale: f64) -> Option<(f64, f64)> {
+    app.cursor_position().ok().map(|c| (c.x / scale, c.y / scale))
+}
+
 fn hover_loop(app: AppHandle) {
     let mut last: Option<(i32, i32)> = None;
     let mut presses = press_count();
+    // 窗口的位置和大小（点）记着用，动过才重新问，另外每秒核对一次；光标没动、没按、窗口没变就什么都不做
+    let mut frame: Option<(f64, f64, f64, f64, f64)> = None;
+    let mut asked = Instant::now();
+    let mut seen = (f64::NAN, f64::NAN);
     loop {
         std::thread::sleep(Duration::from_millis(60));
-        let Some(win) = app.get_webview_window("hud") else { continue };
-        if !win.is_visible().unwrap_or(false) {
+        let mut fresh = false;
+        if HUD_MOVED.swap(false, Ordering::Relaxed) || asked.elapsed() > Duration::from_secs(1) {
+            asked = Instant::now();
+            let now = app.get_webview_window("hud").filter(|w| w.is_visible().unwrap_or(false)).and_then(|w| {
+                let (p, sz, k) = (w.outer_position().ok()?, w.outer_size().ok()?, w.scale_factor().ok()?);
+                Some((p.x as f64 / k, p.y as f64 / k, sz.width as f64 / k, sz.height as f64 / k, k))
+            });
+            fresh = now != frame;
+            frame = now;
+        }
+        let Some((left, top, width, height, scale)) = frame else { continue };
+        let Some(c) = cursor_point(&app, scale) else { continue };
+        let n = press_count();
+        if !fresh && c == seen && n == presses {
             continue;
         }
-        let (Ok(c), Ok(p), Ok(sz), Ok(k)) = (app.cursor_position(), win.outer_position(), win.outer_size(), win.scale_factor()) else { continue };
-        let (x, y) = ((c.x - p.x as f64) / k, (c.y - p.y as f64) / k);
-        let inside = x >= 0.0 && y >= 0.0 && x < sz.width as f64 / k && y < sz.height as f64 / k;
+        seen = c;
+        let (x, y) = (c.0 - left, c.1 - top);
+        let inside = x >= 0.0 && y >= 0.0 && x < width && y < height;
         let now = if inside { Some((x.round() as i32, y.round() as i32)) } else { None };
-        let n = press_count();
+        if n == presses && now == last {
+            continue;
+        }
+        let Some(win) = app.get_webview_window("hud") else { continue };
         if n != presses {  // 按过鼠标：告诉网页按在哪（窗口外是 null），展开时点了面板以外就收起
             presses = n;
             let js = match now {
@@ -398,6 +457,7 @@ fn hud_visible(app: AppHandle, on: bool) {
         } else if !on && visible {
             let _ = win.hide();
         }
+        HUD_MOVED.store(true, Ordering::Relaxed);
     }
 }
 
@@ -422,9 +482,350 @@ fn pin_hud(win: &tauri::WebviewWindow) {
         send(ns, sel_registerName(c"setCanHide:".as_ptr()), 0);
         send(ns, sel_registerName(c"setHidesOnDeactivate:".as_ptr()), 0);
     }
+    glass::keep_lit(ns.cast());
 }
 #[cfg(not(target_os = "macos"))]
 fn pin_hud(_win: &tauri::WebviewWindow) {}
+
+/// 悬浮窗的玻璃和磨砂：网页是透明的，系统材质垫在网页下面。
+/// 网页把每块玻璃的位置、圆角、透明度报过来（动画期间每帧一次），这里照着摆；形状由网页说了算，两边不会对不上。
+#[cfg(target_os = "macos")]
+mod glass {
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject, Bool};
+    use objc2::{class, msg_send};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use std::cell::RefCell;
+
+    thread_local! {
+        static KIND: RefCell<String> = const { RefCell::new(String::new()) };
+        /// 每块玻璃两层：下面是系统材质，上面一层薄薄的深色保证看得清字
+        static VIEWS: RefCell<Vec<[Retained<AnyObject>; 2]>> = const { RefCell::new(Vec::new()) };
+        /// 主窗口底下的那一层，和悬浮窗的分开管
+        static MAIN: RefCell<Vec<Retained<AnyObject>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// 系统玻璃在窗口没被点中时会换成一种不透的画法：清透变成整块磨砂，边上的高光也没了。
+    /// 悬浮窗几乎一直没被点中，所以让系统始终按点中时的样子画它；只影响外观，键盘焦点和别的窗口照旧。
+    pub fn keep_lit(ns: *mut AnyObject) {
+        use objc2::ffi::class_addMethod;
+        use objc2::runtime::{Imp, Sel};
+        use std::sync::OnceLock;
+        type Ask = unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool;
+        static HUD: OnceLock<(usize, Ask)> = OnceLock::new();
+        unsafe extern "C-unwind" fn lit(me: *mut AnyObject, sel: Sel) -> Bool {
+            match HUD.get() {
+                Some((hud, _)) if *hud == me as usize => Bool::YES,
+                Some((_, system)) => system(me, sel),
+                None => Bool::NO,
+            }
+        }
+        let sel = objc2::sel!(_hasActiveAppearance);
+        // 系统没有这个开关时，保持系统自己的画法
+        let Some(m) = class!(NSWindow).instance_method(sel) else { return };
+        unsafe {
+            // 不换窗口的类：系统的监听记在类上，换了窗口尺寸会乱
+            let cls: *const AnyClass = msg_send![ns, class];
+            if cls.is_null() || std::ptr::eq(cls, class!(NSWindow)) || HUD.set((ns as usize, std::mem::transmute::<Imp, Ask>(m.implementation()))).is_err() {
+                return;
+            }
+            class_addMethod(cls.cast_mut(), sel, std::mem::transmute::<Ask, Imp>(lit), c"B@:".as_ptr());
+        }
+    }
+
+    /// 换材质：先撤掉旧的；返回这台机器支不支持这一种（液态玻璃要 macOS 26）
+    pub fn set(kind: &str) -> bool {
+        VIEWS.with_borrow_mut(|v| {
+            for x in v.drain(..).flatten() {
+                unsafe { let _: () = msg_send![&*x, removeFromSuperview]; }
+            }
+        });
+        KIND.with_borrow_mut(|k| *k = kind.to_string());
+        match kind {
+            "glass" | "clear" => AnyClass::get(c"NSGlassEffectView").is_some(),
+            "frost" => true,
+            _ => false,
+        }
+    }
+
+    /// 主窗口：一整块材质铺满窗口，跟着窗口一起缩放。返回这台机器画不画得出这一种
+    pub fn cover(ns: *mut AnyObject, kind: &str) -> bool {
+        // 窗口外观跟着底色走：不设的话系统是浅色时，红绿灯按浅底画，没选中时在深底上就是三个黑点
+        let name = objc2_foundation::NSString::from_str(if kind == "light" { "NSAppearanceNameAqua" } else { "NSAppearanceNameDarkAqua" });
+        unsafe {
+            let look: Option<Retained<AnyObject>> = msg_send![class!(NSAppearance), appearanceNamed: &*name];
+            if let Some(look) = look {
+                let _: () = msg_send![ns, setAppearance: &*look];
+            }
+        }
+        MAIN.with_borrow_mut(|v| {
+            for x in v.drain(..) {
+                unsafe { let _: () = msg_send![&*x, removeFromSuperview]; }
+            }
+            unsafe {
+                let root: Option<Retained<AnyObject>> = msg_send![ns, contentView];
+                let Some(root) = root else { return false };
+                let Some(m) = make(kind) else { return false };
+                let s = shade();
+                let _: () = msg_send![&*s, setAlphaValue: if kind == "frost" { 0.3f64 } else { 0.42f64 }];
+                let b: NSRect = msg_send![&*root, bounds];
+                for x in [s, m] {
+                    let _: () = msg_send![&*x, setFrame: b];
+                    let _: () = msg_send![&*x, setAutoresizingMask: 2usize | 16usize]; // 宽高都跟着变
+                    let _: () = msg_send![&*root, addSubview: &*x, positioned: -1isize, relativeTo: std::ptr::null::<AnyObject>()];
+                    v.push(x);
+                }
+                true
+            }
+        })
+    }
+
+    unsafe fn make(kind: &str) -> Option<Retained<AnyObject>> {
+        let name = objc2_foundation::NSString::from_str("NSAppearanceNameDarkAqua");
+        let dark: Option<Retained<AnyObject>> = msg_send![class!(NSAppearance), appearanceNamed: &*name];
+        let v: Retained<AnyObject> = match kind {
+            "glass" | "clear" => {
+                let v: Retained<AnyObject> = msg_send![AnyClass::get(c"NSGlassEffectView")?, new];
+                let style: isize = if kind == "clear" { 1 } else { 0 };
+                let _: () = msg_send![&*v, setStyle: style];
+                v
+            }
+            "frost" => {
+                let v: Retained<AnyObject> = msg_send![class!(NSVisualEffectView), new];
+                let _: () = msg_send![&*v, setMaterial: 13isize]; // HUDWindow
+                let _: () = msg_send![&*v, setBlendingMode: 0isize]; // 透出窗口后面
+                let _: () = msg_send![&*v, setState: 1isize]; // 不管是不是当前窗口都保持通透
+                let _: () = msg_send![&*v, setWantsLayer: Bool::YES];
+                v
+            }
+            _ => return None,
+        };
+        if let Some(d) = dark {
+            let _: () = msg_send![&*v, setAppearance: &*d];
+        }
+        Some(v)
+    }
+
+    /// 系统玻璃在窗口激活时自带一圈往外扩二十来点的阴影，悬浮窗的边没留那么宽，会被齐着切断，浅色背景上很显眼。
+    /// 所以套一个和玻璃同形状的框，只留形状以内的部分。
+    unsafe fn clip(glass: &AnyObject) -> Retained<AnyObject> {
+        let v: Retained<AnyObject> = msg_send![class!(NSView), new];
+        let _: () = msg_send![&*v, setWantsLayer: Bool::YES];
+        // 框也要是深色外观：玻璃按外层的外观挑深浅，漏了就会画成发白的浅色版
+        let look: Option<Retained<AnyObject>> = msg_send![glass, appearance];
+        if let Some(look) = look {
+            let _: () = msg_send![&*v, setAppearance: &*look];
+        }
+        let _: () = msg_send![&*v, addSubview: glass];
+        v
+    }
+
+    /// 清透的玻璃默认会跟着背后的明暗自己换深浅，蒙上一层灰白，边上的折射就看不出来了。
+    /// 关掉它：玻璃只管透和折射，深浅由 core() 压
+    unsafe fn bare(glass: &AnyObject) {
+        let sel = objc2::sel!(set_adaptiveAppearance:);
+        let ok: Bool = msg_send![glass, respondsToSelector: sel];
+        if ok.as_bool() {
+            let _: () = msg_send![glass, set_adaptiveAppearance: 1isize];
+        }
+    }
+
+    /// 清透用的深色层：四周一圈是干净的玻璃，中间是深黑，交界一刀切齐。
+    /// 不做渐变：半透明的黑盖在浅色背景上就是灰，过渡拉得越长越脏
+    unsafe fn core() -> Retained<AnyObject> {
+        let v = shade();
+        let l: Option<Retained<AnyObject>> = msg_send![&*v, layer];
+        if let Some(l) = l {
+            let key = |k: &str| objc2_foundation::NSString::from_str(k);
+            // 玻璃会把背后提亮一点，浅色背景上就成了白边：四周压回去这一点，看着才是透明的
+            let tone = |rgb: [f64; 3], alpha: f64| -> *mut AnyObject {
+                let c: Retained<AnyObject> = msg_send![class!(NSColor), colorWithSRGBRed: rgb[0], green: rgb[1], blue: rgb[2], alpha: alpha];
+                let cg: *mut std::ffi::c_void = msg_send![&*c, CGColor];
+                cg.cast()
+            };
+            let _: () = msg_send![&*l, setValue: tone([0.035, 0.035, 0.05], 0.09), forKey: &*key("backgroundColor")];
+            let c: Retained<AnyObject> = msg_send![class!(CAShapeLayer), new];
+            let _: () = msg_send![&*c, setValue: tone([0.035, 0.035, 0.05], 1.0), forKey: &*key("fillColor")];
+            let _: () = msg_send![&*c, setValue: tone([1.0; 3], 0.12), forKey: &*key("strokeColor")];
+            let _: () = msg_send![&*c, setLineWidth: 0.5f64];
+            let _: () = msg_send![&*l, addSublayer: &*c];
+            // 外沿：一根极细的深线把玻璃和浅色背景分开，里面贴一道左上亮、两侧淡、右下次亮的高光
+            let _: () = msg_send![&*l, setBorderWidth: 0.5f64];
+            let _: () = msg_send![&*l, setValue: tone([0.0; 3], 0.24), forKey: &*key("borderColor")];
+            let g: Retained<AnyObject> = msg_send![class!(CAGradientLayer), new];
+            let hues: Retained<AnyObject> = msg_send![class!(NSMutableArray), new];
+            for a in [1.0, 0.36, 0.3, 0.85] {
+                let _: () = msg_send![&*hues, addObject: tone([1.0; 3], a)];
+            }
+            let _: () = msg_send![&*g, setColors: &*hues];
+            let _: () = msg_send![&*g, setStartPoint: NSPoint::new(0.2, 1.0)];
+            let _: () = msg_send![&*g, setEndPoint: NSPoint::new(0.8, 0.0)];
+            let line: Retained<AnyObject> = msg_send![class!(CAShapeLayer), new];
+            let _: () = msg_send![&*line, setValue: std::ptr::null_mut::<AnyObject>(), forKey: &*key("fillColor")];
+            let _: () = msg_send![&*line, setValue: tone([1.0; 3], 1.0), forKey: &*key("strokeColor")];
+            let _: () = msg_send![&*line, setLineWidth: 1.0f64];
+            let _: () = msg_send![&*g, setMask: &*line];
+            let _: () = msg_send![&*l, addSublayer: &*g];
+        }
+        v
+    }
+
+    /// 小胶囊四周留 4 点玻璃，大面板留 5 点。尺寸没变就不动
+    unsafe fn bezel(v: &AnyObject, w: f64, h: f64, r: f64) {
+        #[link(name = "CoreGraphics", kind = "framework")]
+        extern "C" {
+            fn CGPathCreateWithRoundedRect(rect: NSRect, cw: f64, ch: f64, t: *const std::ffi::c_void) -> *mut std::ffi::c_void;
+            fn CGPathRelease(p: *mut std::ffi::c_void);
+        }
+        let l: Option<Retained<AnyObject>> = msg_send![v, layer];
+        let Some(l) = l else { return };
+        let subs: Option<Retained<AnyObject>> = msg_send![&*l, sublayers];
+        let Some(c) = subs.and_then(|s| -> Option<Retained<AnyObject>> { msg_send![&*s, firstObject] }) else { return };
+        let was: NSRect = msg_send![&*c, frame];
+        let is = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h));
+        let old: f64 = msg_send![&*c, cornerRadius];
+        if was == is && old == r {
+            return;
+        }
+        let inset = |m: f64| {
+            let m = m.min(w / 2.0 - 0.5).min(h / 2.0 - 0.5).max(0.0);
+            let (iw, ih) = (w - m * 2.0, h - m * 2.0);
+            let ir = (r - m).max(0.0).min(iw / 2.0).min(ih / 2.0);
+            CGPathCreateWithRoundedRect(NSRect::new(NSPoint::new(m, m), NSSize::new(iw, ih)), ir, ir, std::ptr::null())
+        };
+        let big = ((w.min(h) - 34.0) / 60.0).clamp(0.0, 1.0);
+        let path = inset(4.0 + big);
+        let _: () = msg_send![class!(CATransaction), begin];
+        let _: () = msg_send![class!(CATransaction), setDisableActions: Bool::YES]; // 跟着网页逐帧走，不要系统自己的过渡
+        let _: () = msg_send![&*c, setFrame: is];
+        let _: () = msg_send![&*c, setCornerRadius: r];
+        let key = objc2_foundation::NSString::from_str("path");
+        let _: () = msg_send![&*c, setValue: path.cast::<AnyObject>(), forKey: &*key];
+        let rim: Option<Retained<AnyObject>> = msg_send![&*l, sublayers];
+        if let Some(rim) = rim.and_then(|s| -> Option<Retained<AnyObject>> { msg_send![&*s, lastObject] }) {
+            let line: Option<Retained<AnyObject>> = msg_send![&*rim, mask];
+            let _: () = msg_send![&*rim, setFrame: is];
+            if let Some(line) = line {
+                let edge = inset(1.0);
+                let _: () = msg_send![&*line, setFrame: is];
+                let _: () = msg_send![&*line, setValue: edge.cast::<AnyObject>(), forKey: &*objc2_foundation::NSString::from_str("path")];
+                CGPathRelease(edge);
+            }
+        }
+        let _: () = msg_send![class!(CATransaction), commit];
+        CGPathRelease(path);
+    }
+
+    unsafe fn shade() -> Retained<AnyObject> {
+        let v: Retained<AnyObject> = msg_send![class!(NSView), new];
+        let _: () = msg_send![&*v, setWantsLayer: Bool::YES];
+        let c: Retained<AnyObject> = msg_send![class!(NSColor), colorWithSRGBRed: 0.07f64, green: 0.07f64, blue: 0.09f64, alpha: 1.0f64];
+        let cg: *mut std::ffi::c_void = msg_send![&*c, CGColor];
+        let l: Option<Retained<AnyObject>> = msg_send![&*v, layer];
+        if let Some(l) = l {
+            let key = objc2_foundation::NSString::from_str("backgroundColor");
+            let _: () = msg_send![&*l, setValue: cg.cast::<AnyObject>(), forKey: &*key];
+        }
+        v
+    }
+
+    /// shapes：[左, 上, 宽, 高, 圆角, 透明度, 底色浓度]，网页坐标（左上角为原点）
+    pub fn place(ns: *mut AnyObject, shapes: &[[f64; 7]], dock: &str) {
+        let kind = KIND.with_borrow(|k| k.clone());
+        unsafe {
+            let root: Option<Retained<AnyObject>> = msg_send![ns, contentView];
+            let Some(root) = root else { return };
+            let flipped: Bool = msg_send![&*root, isFlipped];
+            let bounds: NSRect = msg_send![&*root, bounds];
+            let height = bounds.size.height; // 用窗口此刻的真实高度：网页报上来的可能还是变大之前的
+            VIEWS.with_borrow_mut(|views| {
+                let below = |v: &AnyObject| {
+                    let _: () = msg_send![&*root, addSubview: v, positioned: -1isize, relativeTo: std::ptr::null::<AnyObject>()];
+                };
+                while views.len() < shapes.len() {
+                    let Some(m) = make(&kind) else { return };
+                    if kind == "clear" {
+                        bare(&m);
+                    }
+                    let v = if kind == "frost" { m } else { clip(&m) };
+                    let s = if kind == "clear" { core() } else { shade() };
+                    below(&s);
+                    below(&v);
+                    views.push([v, s]);
+                }
+                let side: usize = match dock { "right" => 1, "left" => 4, _ => 1 | 4 };
+                let edge: usize = if flipped.as_bool() { 32 } else { 8 };
+                for (i, pair) in views.iter().enumerate() {
+                    let Some(&[x, y, w, h, r, a, t]) = shapes.get(i) else {
+                        for v in pair {
+                            let _: () = msg_send![&**v, setHidden: Bool::YES];
+                        }
+                        continue;
+                    };
+                    let y = if flipped.as_bool() { y } else { height - y - h };
+                    for (k, v) in pair.iter().enumerate() {
+                        let _: () = msg_send![&**v, setFrame: NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))];
+                        // 窗口先变大、网页后重排的那一帧也别错位：顶部停靠横向居中，侧边贴着自己那条边
+                        let _: () = msg_send![&**v, setAutoresizingMask: side | edge];
+                        let layer: Option<Retained<AnyObject>> = msg_send![&**v, layer];
+                        if let Some(l) = layer {
+                            let _: () = msg_send![&*l, setCornerRadius: r];
+                            let _: () = msg_send![&*l, setMasksToBounds: Bool::YES];
+                        }
+                        if k == 0 && kind != "frost" {
+                            // 玻璃在裁切框里面铺满；透明度也设在玻璃自己身上
+                            let subs: Retained<AnyObject> = msg_send![&**v, subviews];
+                            let g: Option<Retained<AnyObject>> = msg_send![&*subs, firstObject];
+                            if let Some(g) = g {
+                                let _: () = msg_send![&*g, setFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h))];
+                                let _: () = msg_send![&*g, setCornerRadius: r];
+                                let _: () = msg_send![&*g, setAlphaValue: a];
+                            }
+                        } else {
+                            let _: () = msg_send![&**v, setAlphaValue: if k == 1 { a * t } else { a }];
+                            if k == 1 && kind == "clear" {
+                                bezel(v, w, h, r);
+                            }
+                        }
+                        let _: () = msg_send![&**v, setHidden: Bool::NO];
+                    }
+                }
+            });
+        }
+    }
+}
+
+#[tauri::command]
+fn hud_material(app: AppHandle, kind: String) -> bool {
+    #[cfg(target_os = "macos")]
+    if app.get_webview_window("hud").is_some() {
+        return glass::set(&kind);
+    }
+    let _ = (app, kind);
+    false
+}
+
+/// 主窗口换材质；石墨、纯黑和固定外观传别的值进来，会撤掉材质，由网页自己铺底
+#[tauri::command]
+fn main_material(app: AppHandle, kind: String) -> bool {
+    #[cfg(target_os = "macos")]
+    if let Some(ns) = app.get_webview_window("main").and_then(|w| w.ns_window().ok()) {
+        return glass::cover(ns.cast(), &kind);
+    }
+    let _ = (app, kind);
+    false
+}
+
+#[tauri::command]
+fn hud_glass(app: AppHandle, shapes: Vec<[f64; 7]>, width: f64, height: f64, dock: String) {
+    let _ = (width, height);
+    #[cfg(target_os = "macos")]
+    if let Some(ns) = app.get_webview_window("hud").and_then(|w| w.ns_window().ok()) {
+        glass::place(ns.cast(), &shapes, &dock);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, shapes, height, dock);
+}
 
 #[tauri::command]
 fn open_main(app: AppHandle, page: Option<String>) {
@@ -437,7 +838,7 @@ fn working_count(body: &str) -> usize {
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![hud_resize, hud_front, hud_visible, open_main, hud_pos, hud_place, hud_snap, hud_through, hud_beat])
+        .invoke_handler(tauri::generate_handler![hud_resize, hud_front, hud_visible, open_main, hud_pos, hud_place, hud_snap, hud_through, hud_beat, hud_material, hud_glass, main_material])
         .setup(|app| {
             // 只在菜单栏和悬浮窗里出现，不占 Dock
             #[cfg(target_os = "macos")]
@@ -477,7 +878,7 @@ fn main() {
             }
             let hud_built = Instant::now();
 
-            let open = MenuItem::with_id(app, "open", "打开基地", true, None::<&str>)?;
+            let open = MenuItem::with_id(app, "open", "打开主窗口", true, None::<&str>)?;
             let hud = MenuItem::with_id(app, "hud", "显示悬浮窗", true, None::<&str>)?;
             let browser = MenuItem::with_id(app, "browser", "在浏览器里打开", true, None::<&str>)?;
             let reload = MenuItem::with_id(app, "reload", "刷新界面", true, None::<&str>)?;
@@ -532,8 +933,9 @@ fn main() {
                 // down = 连续几次连不上端口（真挂了）；慢、超时不算挂
                 let (mut down, mut was_down) = (0u32, false);
                 let mut last_reload = Instant::now();
+                let mut shown = usize::MAX;
                 loop {
-                    match http_get("/api/state") {
+                    match http_get("/api/state?hud=1") {
                         Some(body) => {
                             down = 0;
                             if was_down {
@@ -547,8 +949,11 @@ fn main() {
                                 last_reload = Instant::now();
                             }
                             let n = working_count(&body);
-                            let _ = tray.set_title(if n > 0 { Some(format!("{n}")) } else { None::<String> });
-                            let _ = tray.set_tooltip(Some(if n > 0 { format!("agentbus · {n} 位在干活") } else { "agentbus · 都闲着".into() }));
+                            if n != shown {
+                                shown = n;
+                                let _ = tray.set_title(if n > 0 { Some(format!("{n}")) } else { None::<String> });
+                                let _ = tray.set_tooltip(Some(if n > 0 { format!("agentbus · {n} 位在干活") } else { "agentbus · 都闲着".into() }));
+                            }
                             // 悬浮窗开着却 45 秒没报平安（第一次加载时服务还没起来、网页进程崩了）：重新加载，最多 30 秒一次
                             if let Some(w) = handle.get_webview_window("hud") {
                                 let beat = HUD_BEAT.load(Ordering::Relaxed);
@@ -583,6 +988,7 @@ fn main() {
                 let _ = w.hide();
                 api.prevent_close();
             }
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } if w.label() == "hud" => HUD_MOVED.store(true, Ordering::Relaxed),
             // 点了别的地方：悬浮窗自己收起
             WindowEvent::Focused(false) if w.label() == "hud" => {
                 if let Some(wv) = w.app_handle().get_webview_window("hud") {

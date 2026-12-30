@@ -5,7 +5,6 @@
 
 只读各 agent 的日志和总线文件；界面上的拖动、挂岗位写进 ~/.agentbus/config.json，和 CLI / MCP 用的是同一份。
 """
-import hashlib
 import re
 import json
 import os
@@ -16,14 +15,26 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+# macOS 的大块分配缓存会在日志峰值过后继续占用数百 MB。分配器仅在进程启动时读取配置。
+if __name__ == "__main__" and sys.platform == "darwin" and not getattr(sys, "frozen", False):
+    if os.environ.pop("_AGENTBUS_ALLOC_BOOT", None) == "1":
+        os.environ.pop("MallocLargeCache", None)  # 不传给子进程
+    elif "MallocLargeCache" not in os.environ:
+        env = dict(os.environ, MallocLargeCache="0", _AGENTBUS_ALLOC_BOOT="1")
+        try:
+            os.execve(sys.executable, [sys.executable, *sys.argv], env)
+        except OSError as exc:
+            print("后台沿用默认内存分配设置：", exc, file=sys.stderr)
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import activity  # noqa: E402
+import presence  # noqa: E402
 import brains  # noqa: E402
 import pf  # noqa: E402
 import quota  # noqa: E402
 from catalog import CATEGORIES, DESKTOP_URL, INSTALL, INSTALL_GUIDE, INSTALL_SPEC, LEVELS, OPENERS, install_cmd, install_how, install_needs  # noqa: E402
-from config import (GENERAL, HOME, LEDGER, agents_dict, bill, pack_library, pack_mounts, skill_library, create_project, current_project, installed,  # noqa: E402
+from config import (GENERAL, HOME, sender_id, sealed, LEDGER, agents_dict, bill, pack_mounts, skill_library, create_project, current_project, installed,  # noqa: E402
                     ledger_add, load_config, load_json, project, projects, resolve_tag, save_config, save_json, set_batch, set_current)
 
 # 打包成 exe（PyInstaller）后界面文件在解包目录里；源码运行时在 core 旁边的 ui/
@@ -50,11 +61,11 @@ def _ask_restore():
     try:
         joined = load_json(HOME / "joined.json", {})
         for k, v in load_json(_ASK_FILE, {}).items():
-            if k not in joined and time.time() - v.get("t", 0) < 120:
+            if v.get("agent") and not sealed(v["agent"]) and k not in joined and time.time() - v.get("t", 0) < 120:
                 _join_ask[k] = dict(v, t=time.time())
     except Exception:
         pass
-_quota = {"codex": {}, "deepseek": {}, "claude": quota.claude(), "t_codex": 0, "t_deepseek": 0, "api": {}, "t_api": 0, "balance": {}, "t_balance": 0}
+_quota = {"codex": {}, "deepseek": {}, "t_codex": 0, "t_deepseek": 0, "api": {}, "t_api": 0, "balance": {}, "t_balance": 0}
 _lock = threading.Lock()
 
 
@@ -225,11 +236,22 @@ def settle():
         _quota["deepseek"], _quota["t_deepseek"] = after, time.time()
 
 
+# 打包时记录转码的静态资源。保留旧 URL，sm/ 小图与飞书头像仍为原始 PNG。
+# 只匹配清单里已有的绝对路径，不改上传文件、外部链接或源码运行的路径。
+_PACKED_ART = {UI / "assets" / name: (UI / "assets" / name).with_suffix(".webp")
+               for name in load_json(UI / "packed-art.json", [])}
+
+
+def _image_file(path):
+    return _PACKED_ART.get(path, path)
+
+
 def desk_art(a):
     """GPT 画的“坐在桌前”三格图：有专属形象的用自己的，没有的用默认小机器人。"""
     name = (a.get("sprite") or "robot.png").replace(".png", "")
     f = UI / "assets" / "art" / f"desk-{name}.png"
-    return f"assets/art/{f.name}?v={int(f.stat().st_mtime)}" if f.exists() else None
+    image = _image_file(f)
+    return f"assets/art/{f.name}?v={int(image.stat().st_mtime)}" if image.exists() else None
 
 
 ART2 = UI / "assets" / "art" / "v2"
@@ -238,14 +260,14 @@ CHAR_FILE = {"codex": "gpt", "dsh": "deepseek"}  # DSH 用经典的 DeepSeek 鲸
 
 
 def _art(name):
-    f = ART2 / name
+    f = _image_file(ART2 / name)
     return f"assets/art/v2/{name}?v={int(f.stat().st_mtime)}" if f.exists() else None
 
 
 def lihui_of(art):
     """全身立绘（ui/assets/art/lihui/，从 美术素材/01_DeepSeek.png… 处理来的）。"""
     art = {"gemini-cli": "gemini"}.get(art, art)
-    f = UI / "assets" / "art" / "lihui" / f"{art}.png"
+    f = _image_file(UI / "assets" / "art" / "lihui" / f"{art}.png")
     return f"assets/art/lihui/{art}.png?v={int(f.stat().st_mtime)}" if f.exists() else None
 
 
@@ -253,7 +275,7 @@ def anim_info(art):
     """角色的动画帧表和姿态（art/scripts 处理好放在 assets/art/v2/ 里）：有就给界面用，没有就用三格静态图。"""
     out = {}
     for key, name in (("work", f"anim-{art}-work.png"), ("poses", f"poses-{art}.png"), ("acts", f"acts-{art}.png"), ("sofa", f"sofa-{art}.png")):
-        f = UI / "assets" / "art" / "v2" / name
+        f = _image_file(ART2 / name)
         if f.exists():
             out[key] = f"assets/art/v2/{name}?v={int(f.stat().st_mtime)}"
     meta = UI / "assets" / "art" / "v2" / f"acts-{art}.json"
@@ -386,9 +408,9 @@ def sched_brief(cfg):
 # ---------- A2A（Agent2Agent）接口：别的 agent / 平台按 A2A 协议把活交给 agentbus 这支队伍 ----------
 def a2a_card():
     cfg = load_config()
-    team = [a for aid, a in agents_dict(cfg).items() if not a.get("hidden") and a.get("run") and a.get("billing") != "manual" and installed(a)]
+    team = [a for aid, a in agents_dict(cfg).items() if not a.get("hidden") and not sealed(a) and a.get("run") and a.get("billing") != "manual" and installed(a)]
     return {"protocolVersion": "0.3.0", "name": "agentbus", "url": "http://127.0.0.1:8790/a2a", "preferredTransport": "JSONRPC", "version": "0.4",
-            "description": "本机多 agent 协作队伍。队员：" + "、".join(a["name"] for a in team) + "。按职能自动挑人，带项目经验包干活。",
+            "description": "本机多 agent 协作队伍。队员：" + "、".join(a["name"] for a in team) + "。按职能自动挑人，按项目要求协作。",
             "capabilities": {"streaming": False, "pushNotifications": False}, "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"],
             "skills": [{"id": cid, "name": name, "description": "、".join(tags), "tags": tags} for cid, name, tags in CATEGORIES]}
 
@@ -555,9 +577,12 @@ def _record_lost_now(r):
         text += f" 豆包已受理，会话 {r['session']}，任务 {r['doubao_run']}。请在豆包核对这单状态再决定是否重派。"
     ledger_add({"id": r["id"], "project": r.get("project"), "batch": r.get("batch") or "", "agent": r.get("agent"), "billing": r.get("billing"),
                 "tag": r.get("tag"), "task": r.get("task"), "start": r.get("start") or now, "end": now, "seconds": round(now - (r.get("start") or now)),
-                "ok": False, "lost": True, "frm": r.get("frm") or "claude", "reply": text, "cost": {"ok": False, "note": "进程没了，没查额度"}, "conv": r.get("conv") or ""})
+                "ok": False, "desk_group":r.get("desk_group"),"lost": True, "frm": sender_id(r.get("frm")), "reply": text, "cost": {"ok": False, "note": "进程没了，没查额度"}, "conv": r.get("conv") or ""})
+    if r.get("desk_group"):
+        import desk
+        desk.finish(r["id"],"lost",text,r.get("session"))
     with open(Path(bus) / "board.jsonl", "a", encoding="utf-8") as fh:
-        fh.write(json.dumps({"t": time.strftime("%Y-%m-%d %H:%M:%S"), "kind": "reply", "frm": r.get("agent"), "to": r.get("frm") or "claude",
+        fh.write(json.dumps({"t": time.strftime("%Y-%m-%d %H:%M:%S"), "kind": "reply", "frm": r.get("agent"), "to": sender_id(r.get("frm")),
                              "text": text, "run": r.get("run"), "tag": r.get("tag"), "batch": r.get("batch"), "ok": False, "conv": r.get("conv") or ""},
                             ensure_ascii=False) + "\n")
     if r.get("channel"):
@@ -566,19 +591,59 @@ def _record_lost_now(r):
         chat.failure(r["channel"], agents_dict(load_config()).get(aid) or {"id": aid}, "lost", text)
 
 
+def _confirmed_sessions(sess, agents):
+    """会话应答和当前活动要同时匹配。历史窗口、MCP 进程和同应用的另一条对话都不能代替。"""
+    desktop = any(a["id"] == "gemini" and "desktop" in (a.get("active_via") or ()) for a in agents)
+    extra=[a["id"] for a in agents if a.get("observed_only") and a.get("connected")]
+    if extra:
+        import desktop_clients
+        yield from desktop_clients.joined_windows(extra)
+    if not sess and not desktop:
+        return
+    joined = load_json(HOME / "joined.json", {})
+    if not isinstance(joined, dict):
+        return
+    def accepted(conv, lead):
+        rec = joined.get(conv)
+        return bool(conv and isinstance(rec, dict) and not rec.get("declined")
+                    and isinstance(rec.get("agent"), str) and sender_id(rec["agent"]) == lead)
+
+    for x in sess:
+        conv = (x.get("conv") or "")[:12]
+        if accepted(conv, x["agent"]):
+            yield x
+
+    # 反重力的活动检测按应用汇总。只对确认接入的桌面窗口复用已有的轮次判定，排除 CLI 和子对话。
+    if not desktop or not any(accepted(k, "gemini") for k in joined):
+        return
+    root = Path.home() / ".gemini" / "antigravity"
+    for f in presence.recent_paths(root, "brain/*/.system_generated/logs/transcript.jsonl", presence.AG_WAIT):
+        conv = f.parents[2].name[:12]
+        if not accepted(conv, "gemini"):
+            continue
+        key = presence.file_key(f)
+        try:
+            if (presence.gemini_until(f, key) or 0) > time.time():
+                yield dict(agent="gemini", conv=conv, title=None, t=key[2]/1e9)
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+
+
+_direct_since = {}
+
+
 def build_rooms(running, sess, agents, cfg):
-    """单间：一个主位窗口一间。窗口来自 Claude / GPT 自己的会话日志（正在干活的），也来自派活记录里的协同会话；
-    派出去的队员坐进派活那个窗口的单间；没有窗口、被直接使用的 agent 单独一间。running 里每条补上 room。"""
+    """只给已接入且活跃的窗口或实际派活建协作组。普通桌面活动按应用合并，仅用于展示。"""
     from config import ROOMS_FILE
     reg = load_json(ROOMS_FILE, {})
-    names = {a["id"]: a["name"] for a in agents}
+    names = {a["id"]: a["name"] for a in agents if not a.get("sealed") and not _sealed_of(a, cfg)}
     rooms = {}
 
     def room(rid, lead, title=None, since=None):
         r = rooms.get(rid)
         if not r:
             info = reg.get(rid) or {}
-            r = rooms[rid] = {"id": rid, "lead": lead or info.get("lead"), "live": False, "members": [], "jobs": [],
+            r = rooms[rid] = {"id": rid, "lead": lead or info.get("lead"), "live": False, "joined": False, "members": [], "jobs": [],
                               "title": title or (os.path.basename((info.get("cwd") or "").rstrip("/")) or None), "since": since or time.time()}
         if title and not r["title"]:
             r["title"] = title
@@ -590,57 +655,55 @@ def build_rooms(running, sess, agents, cfg):
         if aid and aid in names and aid not in r["members"]:
             r["members"].append(aid)
 
-    for x in sorted(sess, key=lambda x: x["t"]):
-        r = room(x["conv"], x["agent"], x["title"], x["t"])
-        r["live"] = True
+    for x in sorted(_confirmed_sessions(sess, agents), key=lambda x: x["t"]):
+        if x["agent"] not in names:
+            continue
+        r = room(x["conv"][:12], x["agent"], x["title"], x["t"])
+        r["live"] = r["joined"] = True
         add(r, x["agent"])
     for job in sorted(running.values(), key=lambda j: j.get("start", 0)):
-        frm, conv = job.get("frm") or lead_of(cfg), (job.get("conv") or "")[:12]
+        frm, conv = sender_id(job.get("frm")), (job.get("conv") or "")[:12]
+        if frm == "unknown" and job.get("pid_birth"):
+            import jobguard
+            if jobguard.birth(job.get("pid")) == job["pid_birth"]:
+                frm = jobguard.desktop_owner(job["pid"]) or frm
+        if frm not in names and frm not in ("a2a", "user"):
+            frm = "unknown"
+        # Only the in-memory display copy changes; never rewrite the ledger.
+        job["frm"] = frm
         rid = conv
-        if not rid:  # 没有窗口信息（比如 GPT 的 MCP）：并进这位主位正在干活的那间，没有就按主位开一间
-            rid = next((k for k, r in rooms.items() if r["lead"] == frm and r["live"]), "agent:" + str(frm))
+        if not rid:
+            # 未知窗口只能归入唯一已接入的活跃组，不能借用任意一个桌面会话。
+            candidates = [k for k, r in rooms.items() if r["lead"] == frm and r["joined"]]
+            rid = candidates[0] if len(candidates) == 1 else "agent:" + frm
+        elif rid in rooms and rooms[rid]["lead"] != frm:
+            rid = "agent:" + frm + ":" + conv
         r = room(rid, frm, job.get("project"), job.get("start"))
         add(r, frm)
         add(r, job.get("agent"))
         r["jobs"].append(job.get("id"))
         job["room"] = rid
     seated = {m for r in rooms.values() for m in r["members"]}
-    for a in agents:  # 直接在用、又不在任何单间里的（zcode、opencode 这类没有窗口信息的）
-        if a["state"] == "working" and a["id"] not in seated and all(j.get("agent") != a["id"] for j in running.values()):
-            add(room("direct:" + a["id"], a["id"], a["name"], time.time()), a["id"])
+    for a in agents:  # 场景模式仍可显示直接在用的应用，每个应用最多一位，不算办公室。
+        if a["id"] in names and a["state"] == "working" and a["id"] not in seated and all(j.get("agent") != a["id"] for j in running.values()):
+            # 记住第一次看到的时间：每次都写现在的话，内容没变也会整份重推、悬浮窗整个重画
+            add(room("direct:" + a["id"], a["id"], a["name"], _direct_since.setdefault(a["id"], time.time())), a["id"])
+    for aid in [k for k in _direct_since if "direct:" + k not in rooms]:
+        _direct_since.pop(aid, None)
     out = sorted(rooms.values(), key=lambda r: r["since"])
     for r in out:
         r["label"] = "直接在用" if r["id"].startswith("direct:") else f"{names.get(r['lead'], r['lead'] or '')} · {r['title']}" if r["title"] else names.get(r["lead"], r["lead"] or "")
     return out
 
 
-_titles = {"codex": (0, {}), "claude": {}}
+_titles = {"codex": (0, {})}
 
 
 def window_title(agent, conv):
-    """窗口名和最后使用时间：Claude 读对话文件里的标题（customTitle），GPT 读 ~/.codex/session_index.jsonl 的 thread_name。"""
+    """窗口名和最后使用时间：GPT 读 ~/.codex/session_index.jsonl 的 thread_name。"""
     import glob
     if not conv or conv.startswith(("direct:", "agent:", "hello:")):
         return None, None
-    if agent == "claude":
-        c = _titles["claude"].get(conv)
-        fs = glob.glob(os.path.expanduser(f"~/.claude/projects/*/{conv}*.jsonl"))
-        if not fs:
-            return None, None
-        f = max(fs, key=os.path.getmtime)
-        m = os.path.getmtime(f)
-        if c and c[0] == m:
-            return c[1], c[2] or m
-        title, last = None, None
-        for l in activity.tail_lines(f, 400_000):
-            if '"customTitle":"' in l:
-                mm = re.search(r'"customTitle":"([^"]*)"', l)
-                title = mm.group(1) if mm else title
-            if '"timestamp":"' in l and ('"type":"user"' in l or '"type":"assistant"' in l):
-                mm = re.search(r'"timestamp":"([^"]*)"', l)
-                last = activity.iso_ts(mm.group(1)) if mm else last  # 文件修改时间不可靠（会被别的程序碰到），用最后一条消息的时间
-        _titles["claude"][conv] = (m, title, last)
-        return title, last or m
     if agent == "codex":
         idx = os.path.expanduser("~/.codex/session_index.jsonl")
         try:
@@ -666,31 +729,32 @@ def window_title(agent, conv):
     return None, None
 
 
-def office_lineup(cfg, lead):
+def office_lineup(cfg, lead, roster=None):
     """办公室的战备预设组：这位主位派活时从哪些队员里挑、各自主力干什么。没调过就跟项目阵容一样。"""
     own = (cfg.get("office_lineups") or {}).get(lead)
     from config import sealed as _sealed
-    member = lambda a: a in agents_dict(cfg) and a != lead and not _sealed(a, cfg)  # 主位自己、封印的 Claude 不算队员
+    roster = agents_dict(cfg) if roster is None else roster
+    member = lambda a: a in roster and a != lead and not _sealed(a, cfg)  # 主位自己、封印的 Claude 不算队员
     if own:
         return {"office": [a for a in own.get("office", []) if member(a)], "jobs": own.get("jobs") or {}, "custom": True}
     return {"office": [a for a in cfg["roster"]["office"] if member(a)], "jobs": cfg.get("jobs") or {}, "custom": False}
 
 
 def build_offices(rooms, agents, cfg=None):
-    """办公室：每个在用 bus 的 agent 一间（Claude 办公室、GPT 办公室…），里面一个窗口一组。
+    """办公室：每个在用 bus 的主位一间，里面一个窗口一组。
     组名 = 那个 agent 里的对话窗口名，带最后使用时间；近 7 天用 bus 派过活 / 统筹过的窗口都列出来，正在干活的排前面。
-    直接在用、没走 bus 的 agent 也给一间，组名“直接在用”。"""
+    只把确认接入且正在工作的窗口、实际在派活的主位标为活跃。"""
     from config import ROOMS_FILE, ledger_read
     cfg = cfg or load_config()
     now = time.time()
-    names = {a["id"]: a["name"] for a in agents}
+    names = {a["id"]: a["name"] for a in agents if not a.get("sealed") and not _sealed_of(a, cfg)}
     week = now - 7 * 86400
     today = time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
     hist, jobs_today = {}, {}
     for x in ledger_read():  # 每个窗口派过活给谁、几单、最后一次什么时候
         if x.get("type") or (x.get("start") or 0) < week:
             continue
-        lead = x.get("frm") or "claude"
+        lead = sender_id(x.get("frm"))
         if (x.get("start") or 0) >= today:
             jobs_today[lead] = jobs_today.get(lead, 0) + 1
         conv = (x.get("conv") or "")[:12]
@@ -703,7 +767,7 @@ def build_offices(rooms, agents, cfg=None):
             h["workers"].append(x.get("agent"))
     for conv, r in load_json(ROOMS_FILE, {}).items():  # 统筹过（握手 / 派活）的窗口
         if r.get("t", 0) >= week and r.get("via") in ("mcp", "ask") and r.get("lead"):
-            h = hist.setdefault((r["lead"], conv[:12]), {"workers": [], "jobs": 0, "last": 0, "project": None})
+            h = hist.setdefault((sender_id(r["lead"]), conv[:12]), {"workers": [], "jobs": 0, "last": 0, "project": None})
             h["last"] = max(h["last"], r["t"])
             h.setdefault("cwd", r.get("cwd"))
     for kind, conv, cwd, mtime in _buswin:  # 接入过 agentbus 的窗口：不干活也列出来
@@ -711,23 +775,28 @@ def build_offices(rooms, agents, cfg=None):
             h = hist.setdefault((kind, conv), {"workers": [], "jobs": 0, "last": 0, "project": None})
             h["cwd"] = h.get("cwd") or cwd
             h.setdefault("seen_mtime", mtime)
-    live = {r["id"]: r for r in rooms}
     offices = {}
 
+    roster = agents_dict(cfg)
+
     def office(lead):
-        return offices.setdefault(lead, {"id": lead, "agent": lead, "name": f"{names.get(lead, lead)} 办公室", "groups": [], "active": False,
-                                         "working": [], "today": jobs_today.get(lead, 0), "lineup": office_lineup(cfg, lead),
-                                         "theme": (cfg.get("office_themes") or {}).get(lead) or OFFICE_THEME_DEFAULT.get(lead)})
+        if lead not in offices:
+            offices[lead] = {"id": lead, "agent": lead, "name": f"{names.get(lead, lead)} 办公室", "groups": [], "active": False,
+                                         "working": [], "today": jobs_today.get(lead, 0), "lineup": office_lineup(cfg, lead, roster),
+                                         "theme": (cfg.get("office_themes") or {}).get(lead) or OFFICE_THEME_DEFAULT.get(lead)}
+        return offices[lead]
     seen = set()
     for r in rooms:
-        lead = r.get("lead") or "claude"
-        if lead not in names:  # 主人从消息窗口直接派的活：不是哪个 agent 的办公室
+        lead = sender_id(r.get("lead"))
+        joined = bool(r.get("joined") and r.get("live"))
+        dispatched = bool(r.get("jobs"))
+        if lead not in names or not (joined or dispatched):
             continue
         title, last = window_title(lead, r["id"])
         h = hist.get((lead, r["id"][:12]), {})
         g = {"id": r["id"], "title": title or r.get("title") or names.get(lead, lead), "active": True, "live": bool(r.get("live")),
-             "direct": r["id"].startswith("direct:"), "members": list(r.get("members") or []), "workers": h.get("workers", []),
-             "jobs": h.get("jobs", 0), "last": now, "cwd": h.get("cwd") or r.get("cwd")}
+             "direct": False, "joined": joined, "dispatched": dispatched, "members": list(r.get("members") or []), "workers": h.get("workers", []),
+             "jobs": h.get("jobs", 0), "last": now // 60 * 60, "cwd": h.get("cwd") or r.get("cwd")}
         o = office(lead)
         o["groups"].append(g)
         o["active"] = True
@@ -755,6 +824,14 @@ def build_offices(rooms, agents, cfg=None):
 
 def board_tail(bus, n=300_000):
     p = Path(bus) / "board.jsonl"
+    return _board_records(p,n,presence.file_key(p))
+
+
+from functools import lru_cache
+
+
+@lru_cache(maxsize=40)
+def _board_records(p,n,version):
     if not p.exists():
         return []
     recs = []
@@ -777,7 +854,18 @@ def open_tasks(recs):
     return out
 
 
-def state(project_name=None):
+def state(project_name=None, *, request_sessions=None, later=None, still=None):
+    """later：账单、技能库这些只有主窗口看的，先不算，把算法放进这个列表。
+    still：装没装、用哪张图这类几秒内不会变的，记在这个字典里，3 秒内不重复查。"""
+    still = {} if still is None else still
+
+    def keep(fn, *key, args=None):
+        old = still.get((fn, *key))
+        if old and time.monotonic() - old[0] < 3:
+            return old[1]
+        value = fn(*(key if args is None else args))
+        still[(fn, *key)] = (time.monotonic(), value)
+        return value
     project_name, _root, bus, batch = project(project_name)  # 不传就是当前项目（界面就是这么用的）
     cfg = load_config(project_name)
     from logins import dispatch_action
@@ -785,6 +873,7 @@ def state(project_name=None):
     ps = projects()
     recs = board_tail(bus)
     tasks = open_tasks(recs)
+    import jobs, worktext
     running = {}
     for f in (HOME / "running").glob("*.json"):
         r = load_json(f, {})
@@ -795,37 +884,66 @@ def state(project_name=None):
         if not r.get("title"):  # 老记录没有短标题：现场提炼一个（悬浮窗胶囊只显示它）
             from agentbus import short_title
             r["title"] = short_title(r.get("task"))
+        r["brief"] = jobs.brief(r)
+        r["subject"] = worktext.describe(r.get("task") or r.get("title"))
+        r["headline"] = worktext.describe(r.get("title")) or r["subject"]
         running[r.get("id") or f.stem] = r  # 一单一条（同一位队员并行的几单都保留）
     # 名牌上一位队员只显示一单：有在干的显示最早开工的那单，全在排队才显示排队
     by_agent = {}
     for r in sorted(running.values(), key=lambda r: (bool(r.get("queued")), r.get("start", 0))):
         by_agent.setdefault(r.get("agent"), r)
     now = time.time()
-    sess = activity.live_sessions()
+    session_status = {}
+    sess = activity.live_sessions(kinds=("codex",), status=session_status)
+    if request_sessions is not None:
+        request_sessions.extend(sess)
     live_by = {x["agent"] for x in sess}
+    process_info = presence.snapshot({r.get("worker") for r in running.values() if r.get("worker")})
+    sources, desktop, cli, foreground = process_info
+    for agent_id, via in session_status.items():
+        sources.setdefault(agent_id, set()).update(via)
+    dispatched_bases = {roster.get(k,{}).get("clone_of") or k for k in by_agent}
     agents = []
     for aid, a in roster.items():
-        if a.get("hidden"):
+        if a.get("hidden") or _sealed_of(a, cfg):
             continue
         inst = installed(a)
-        acts = activity.recent(a["acts"]) if a.get("acts") and inst else []
-        # 分身和本体共用一份日志：只让本体（或在跑派活的那位）亮“在干活”，免得一人干活亮两盏灯
-        live = bool(a.get("acts") and inst and not a.get("clone_of") and
-                    (a["acts"] in live_by if a["acts"] in activity.SESSIONS else activity.live(a["acts"], acts)))
+        # CLI 能否派活与桌面上是否正在工作是两个独立的判断。
+        own = not a.get("clone_of") and aid in presence.AGENTS
+        observed = sources.get(aid) if own else None
+        kind = a.get("acts")
+        acts = activity.recent(kind) if kind and (inst or observed or aid in desktop) else []
         last = acts[0]["ts"] if acts else None
         idle = now - last if last else None
+        direct = False
+        if observed is not None:
+            direct = bool(observed)
+        elif kind and inst and not a.get("clone_of"):
+            live = aid in live_by if kind in activity.SESSIONS else activity.live(kind, acts)
+            direct = live or (idle is not None and 0 <= idle < WORKING_SEC)
+        if own and aid in dispatched_bases and aid not in by_agent:
+            # 分身借用本体的记录；除非另有独立桌面端证据，不再点亮本体。
+            direct = bool(observed and "desktop" in observed)
         if a.get("billing") == "manual":
             st = "manual"
-        elif not inst:
-            st = "absent"
-        elif aid in by_agent and by_agent[aid].get("queued"):
+        elif aid in by_agent and by_agent[aid].get("queued") and not direct:
             st = "queued"
-        elif aid in by_agent or live or (idle is not None and idle < WORKING_SEC):
+        elif aid in by_agent or direct:
             st = "working"
+        elif not inst and aid not in desktop and aid not in cli:
+            st = "absent"
         elif idle is not None and idle < BREAK_SEC:
             st = "break"
         else:
             st = "off"
+        job = by_agent.get(aid)
+        if job and job.get("queued") and direct:
+            job = None
+        independent = observed and "desktop" in observed
+        signals = presence.describe(aid, process_info, job,
+                  (observed or {"unknown"}) if own and direct and (not job or independent) else ())
+        if st == "working" and observed and (idle is None or idle > 90):
+            acts = [{"ts": last or 0, "t": "", "k": "做", "plain": "任务进行中"}] + acts
         look = a.get("clone_of") or aid  # 分身穿本体的衣服
         art = "api" if a.get("api") else CHAR_FILE.get(look, look)  # API 队员一律用通用小助手形象，厂商靠图标区分
         av2 = UI / "assets" / "avatars" / f"v2-{art}.png"
@@ -839,22 +957,30 @@ def state(project_name=None):
             bf = UI / "assets" / "brands" / f"{pv}.png"
             brand = f"assets/brands/{pv}.png?v={int(bf.stat().st_mtime)}" if bf.exists() else None
         task = by_agent.get(aid, {}).get("task") or (tasks.get(aid) or {}).get("text", "").split("\n")[0][:80] or None
-        agents.append({"id": aid, "name": a["name"], "abbr": a.get("abbr") or a["name"][:1].upper(), "vendor": a.get("vendor"), "desc": a.get("desc"), "color": a.get("color"),
+        agents.append({**signals, "id": aid, "name": a["name"], "abbr": a.get("abbr") or a["name"][:1].upper(), "vendor": a.get("vendor"), "desc": a.get("desc"), "color": a.get("color"),
                        "sprite": a.get("sprite"), "billing": a.get("billing"), "installed": inst, "state": st,
                        "place": "office" if aid in cfg["roster"]["office"] else "lounge",
                        "jobs": cfg["jobs"].get(aid) or {}, "task": task, "acts": acts[:8],
                        "avatar": f"assets/avatars/{av.name}" if a.get("api") and av.exists() else brand if a.get("api") else f"assets/avatars/{av.name}" if (a.get("sprite") or av2.exists()) and av.exists() else
                                  ("assets/avatars/robot.png" if (UI / "assets/avatars/robot.png").exists() else None),
-                       "since": by_agent.get(aid, {}).get("start"), "desk": desk_art(a), "direct": st == "working" and aid not in by_agent,
-                       "frames": anim_info(art), "lihui": lihui_of(art),
-                       "install": install_cmd(look, (cfg.get("settings") or {}).get("install_dir")) if not _sealed_of(a, cfg) and (not inst or a.get("billing") == "manual") else None, "get_url": (INSTALL_GUIDE.get(look) or DESKTOP_URL.get(look)) if not inst and not _sealed_of(a, cfg) else None, "open": openers(look),
-                       "deploy": deploy_info(look, a, cfg) if not a.get("api") and not _sealed_of(a, cfg) else None, "char": _art(f"char-{art}.png"), "lounge_art": _art(f"lounge-{art}.png"), "quota_text": quota_text(a), "meter": meter(a), "sealed": _sealed_of(a, cfg), "balance": _balance_ui(a, cfg), "login": _login_ui(a) if inst else None,
+                       "since": by_agent.get(aid, {}).get("start"), "desk": desk_art(a), "direct": st == "working" and not job,
+                       "frames": keep(anim_info, art), "lihui": keep(lihui_of, art),
+                       "install": install_cmd(look, (cfg.get("settings") or {}).get("install_dir")) if not _sealed_of(a, cfg) and (not inst or a.get("billing") == "manual") else None, "get_url": (INSTALL_GUIDE.get(look) or DESKTOP_URL.get(look)) if not inst and not _sealed_of(a, cfg) else None, "open": keep(openers, look),
+                       "deploy": keep(deploy_info, aid, args=(look, a, cfg)) if not a.get("api") and not _sealed_of(a, cfg) else None, "char": keep(_art, f"char-{art}.png"), "lounge_art": keep(_art, f"lounge-{art}.png"), "quota_text": quota_text(a), "meter": meter(a), "sealed": _sealed_of(a, cfg), "balance": _balance_ui(a, cfg), "login": _login_ui(a) if inst else None,
                        "clone_of": a.get("clone_of"), "brain": brain_brief(cfg, aid, a), "caps": a.get("caps") or [], "api": bool(a.get("api")), "generic": art == "api", "provider_name": prov_name, "brand": brand,
                        "cloneable": inst and not a.get("clone_of") and a.get("billing") != "manual" and a.get("run") not in (None, "doubao")})
     order = {aid: i for i, aid in enumerate(cfg["roster"]["office"] + cfg["roster"]["lounge"])}
+    import desktop_clients
+    agents.extend(desktop_clients.members(desktop,foreground,roster,cli,
+                  {r.get("frm") for r in running.values() if r.get("frm")},signals=sources))
     agents.sort(key=lambda x: order.get(x["id"], 99))
     rooms = build_rooms(running, sess, agents, cfg)
     offices = build_offices(rooms, agents, cfg)
+    coordinating=[o["agent"] for o in offices if o["active"]]
+    for a in agents:
+        if a.get("observed_only") and a["id"] in coordinating:
+            a["coordinating"]=a["in_use"]=True
+            a["client_label"]=" · ".join([*a["client_label"].split(" · ")[:-1],"统筹中"])
     # 刚完成：所有项目的回复按时间合在一起（悬浮窗要看全局）
     replies = []
     buses = {name: pp["bus"] for name, pp in ps.items() if not name.startswith("_")}
@@ -863,27 +989,42 @@ def state(project_name=None):
         rs = recs if name == project_name else board_tail(b, 200_000)
         replies += [dict(r, project=name) for r in rs if r.get("kind") == "reply"]
     replies = sorted(replies, key=lambda r: r.get("t") or "")[-8:][::-1]
-    return {
-        "settings": settings(cfg), "art": art_info(),
-        "names": {k: v["name"] for k, v in agents_dict(cfg).items()},  # 包括隐藏的，用来显示旧记录
-        "running": live_costs(sorted([dict(r, name=agents_dict(cfg).get(r.get("agent"), {}).get("name", r.get("agent")))
+    out = {
+        "settings": settings(cfg), "art": keep(art_info),
+        "names": {k: v["name"] for k, v in roster.items() if not sealed(v)},  # 包括隐藏的，用来显示旧记录
+        "running": live_costs(sorted([dict(r, name=roster.get(r.get("agent"), {}).get("name", r.get("agent")))
                                       for r in running.values()], key=lambda r: r.get("start", 0))),
-        "recent": [{"t": r.get("t"), "agent": r.get("frm"), "to": r.get("to"), "ok": r.get("ok", True), "project": r.get("project"), "tag": r.get("tag"), "text": activity.short(r.get("text"), 120),
+        "recent": [{"t": r.get("t"), "agent": r.get("frm"), "to": r.get("to"), "ok": r.get("ok", True), "project": r.get("project"), "tag": r.get("tag"), "text": activity.short(r.get("text"), 120), "brief": worktext.describe(r.get("text")),
                     "action": dispatch_action(roster.get(r.get("frm")), r.get("status"), r.get("text") or ""),
                     "cost": r.get("cost"), "seconds": r.get("seconds"), "run": r.get("run")} for r in replies],
-        "batches": batches(project_name),
         "project": project_name, "project_key": current_project(), "batch": batch,
         "projects": [k for k in ps if not k.startswith("_")],
-        "own_lineup": bool(cfg.get("_lineup_of")), "lead": lead_of(cfg), "playbook": playbook_brief(cfg, project_name, bus),
-        "agents": agents, "rooms": rooms, "offices": offices, "packs": pack_library() + skill_library(), "pack_mounts": pack_mounts(cfg), "scheduler": sched_brief(cfg), "hello": dict(_hello), "update": {k: _upd.get(k) for k in ("available", "latest", "current", "url", "notes", "name")} if _upd.get("available") else None, "chat_rev": max((f.stat().st_mtime for f in (HOME / "chat").glob("*.jsonl")), default=0) if (HOME / "chat").exists() else 0, "away": _away_brief(),
-        "join_ask": sorted([x for x in _join_ask.values() if now - x["t"] < JOIN_ASK_TTL], key=lambda x: -x["t"])[:3], "platform": {"os": pf.NAME, "keystore": pf.KEYSTORE, "files": pf.FILE_MANAGER},
+        "own_lineup": bool(cfg.get("_lineup_of")), "lead": lead_of(cfg,coordinating=coordinating),
+        "agents": agents, "rooms": rooms, "offices": offices, "hello": dict(_hello), "update": {k: _upd.get(k) for k in ("available", "latest", "current", "url", "notes", "name")} if _upd.get("available") else None, "chat_rev": max((f.stat().st_mtime for f in (HOME / "chat").glob("*.jsonl")), default=0) if (HOME / "chat").exists() else 0, "away": _away_brief(),
+        "join_ask": sorted([x for x in _join_ask.values() if x.get("agent") and not sealed(x["agent"]) and now - x["t"] < JOIN_ASK_TTL], key=lambda x: -x["t"])[:3], "platform": {"os": pf.NAME, "keystore": pf.KEYSTORE, "files": pf.FILE_MANAGER},
+    }
+
+    def main_only():
+        return {
+        "batches": batches(project_name), "packs": keep(skill_library), "pack_mounts": pack_mounts(cfg), "scheduler": sched_brief(cfg),
         "board": [{"t": r.get("t"), "kind": r.get("kind"), "frm": r.get("frm"), "to": r.get("to"), "tag": r.get("tag"),
                    "text": activity.short(r.get("text"), 90), "cost": r.get("cost"), "seconds": r.get("seconds")}
                   for r in recs[-20:]][::-1],
-        "quota": {"codex": _quota["codex"], "deepseek": _quota["deepseek"], "claude": _quota["claude"]},
-        "bill": bill(project_name, batch or None) if project_name else None,
-        "bill_all": bill(project_name) if project_name else None,
+        "quota": {"codex": _quota["codex"], "deepseek": _quota["deepseek"]},
+        "bill": _bill(presence.file_key(LEDGER), project_name, batch or None) if project_name else None,
+        "bill_all": _bill(presence.file_key(LEDGER), project_name, None) if project_name else None,
     }
+    if later is None:
+        out.update(main_only())
+    else:
+        later.append(main_only)
+    return out
+
+
+@lru_cache(maxsize=4)
+def _bill(version, project_name, batch):
+    """账本没新增就不重新结算。"""
+    return bill(project_name, batch)
 
 
 _away_cache = {"t": 0, "v": None}
@@ -903,7 +1044,7 @@ def _away_brief():
     return _away_cache["v"]
 
 
-DEFAULT_SETTINGS = {"hud": {"dock": "top", "autopop": True, "stay": 6, "notify_done": True, "enabled": True, "view": "scene", "pop_direct": True, "focus": False, "ball_min": 3, "hide_min": 20},
+DEFAULT_SETTINGS = {"hud": {"dock": "top", "autopop": True, "stay": 6, "notify_done": True, "ask_pop": True, "enabled": True, "view": "scene", "pop_direct": True, "focus": False, "ball_min": 3, "hide_min": 20},
                     "theme": "system", "login": False, "lang": "system"}  # 跟随系统语言（中文系统显示中文，其他显示英文）；设置 → 通用 里可以固定
 
 
@@ -920,6 +1061,8 @@ def settings(cfg=None):
     for k in ("theme", "login", "install_dir", "tour_done", "setup_done", "auto_join", "lang"):
         if k in st:
             out[k] = st[k]
+    if os.getenv("AGENTBUS_STANDALONE"):
+        out.update(setup_done=True,tour_done=True,standalone=True)
     out["claude_seal"] = True
     if pf.IS_WIN and not (st.get("hud") or {}).get("dock"):
         out["hud"]["dock"] = "right"  # Windows 没有刘海和菜单栏，默认贴右边的窄条，不挡窗口标题栏
@@ -1014,186 +1157,14 @@ def open_agent(aid, how):
         raise ValueError("how 只能是 app 或 cli")
 
 
-def playbook_brief(cfg, name, bus):
-    import playbook
-    pb = playbook.load(bus)
-    if not pb:
-        return None
-    return {"name": pb["manifest"].get("name"), "version": pb["manifest"].get("version"), "steps": len(pb["steps"]),
-            "lessons": len(pb["lessons"]), "enabled": playbook.equip_of(cfg, name)["enabled"]}
-
-
-def project_docs(root):
-    """项目里现成的经验文档：生成经验包时交给主位读。"""
-    root = Path(root)
-    pats = ["CLAUDE.md", "AGENTS.md", "README.md", "复盘*/*.md", "*经验*/*.md", "docs/*.md"]
-    seen = []
-    for pat in pats:
-        for f in sorted(root.glob(pat)):
-            if f.is_file() and not f.name.startswith("._") and f not in seen and f.stat().st_size < 400_000:
-                seen.append(f)
-    return [str(f) for f in seen[:20]]
-
-
-def playbook_state():
-    import playbook
-    from config import who
-    cfg = load_config()
-    name, root, bus, _ = project()
-    pb = playbook.load(bus)
-    eq = playbook.equip_of(cfg, name)
-    out = {"project": name, "has": bool(pb), "docs": project_docs(root) if name != GENERAL else [],
-           "drafting": (HOME / "jobs" / f"playbook-{name}.json").exists() and _job_alive(HOME / "jobs" / f"playbook-{name}.json")}
-    if pb:
-        out.update(playbook.summary(pb, eq, agents_dict(cfg), lambda t: who(cfg, t)))
-        out["stepBodies"] = {st["id"]: st["body"] for st in pb["steps"]}
-        import playbook as _pb
-        d = _pb.pb_dir(bus)
-        out["personal"] = _pb.personal_of(bus)
-        out["proposals"] = _pb.proposals(bus)
-        out["migration"] = _pb.migration_of(bus)
-        out["root"] = str(root)
-        # 项目文档比经验包新：分享前提醒先按文档更新；有没有一份待替换的新版
-        core_files = [d / "manifest.json", d / "workflow.md", d / "lessons.jsonl"] + list((d / "steps").glob("*/SKILL.md"))
-        pbt = max((f.stat().st_mtime for f in core_files if f.exists()), default=0)  # 只看经验包正文，不算提议、用量这些
-        newer = [Path(x).name for x in project_docs(root) if Path(x).stat().st_mtime > pbt + 60]
-        out["stale"] = {"newer": newer[:6], "pb_date": time.strftime("%m-%d", time.localtime(pbt))} if newer else None
-        dd = Path(bus) / "playbook.draft"
-        out["draft"] = (dd / "manifest.json").exists()
-        out["fitting"] = (HOME / "jobs" / f"fit-{name}.json").exists() and _job_alive(HOME / "jobs" / f"fit-{name}.json")
-        try:
-            out["proposal"] = json.loads((d / "proposal.json").read_text("utf-8")) if (d / "proposal.json").exists() else None
-        except json.JSONDecodeError:
-            out["proposal"] = {"error": "主位写的建议格式不对，可以重新分析"}
-    return out
-
-
-def migrate_playbook(name, root, bus, enable=False):
-    """经验包按这台电脑自动迁移：每一步找本机能干的队员（没人挂岗位就按能力挑，写进这个项目的职能偏好），
-    缺的工具 / 资料库 / skill 给那一步写替代做法，派活时自动带上。导入后自动跑一次，主人装了东西可以点“重新检查”。"""
-    import playbook
-    from config import sealed, who
-    cfg = load_config(name)
-    ags = {k: v for k, v in agents_dict(cfg).items() if not v.get("hidden")}
-
-    def can_run(aid):
-        a = ags[aid]
-        return bool(a.get("run")) and a.get("billing") != "manual" and installed(a) and not sealed(a, cfg)
-    rep = playbook.migrate(bus, root, ags, can_run, lambda t: who(cfg, t))
-    if rep is None:
-        return None
-    cfg = load_config()
-    lu = cfg.setdefault("lineups", {}).setdefault(name, {"roster": cfg["roster"], "jobs": cfg["jobs"]})
-    for aid, js in rep.pop("jobs").items():  # 只补没人挂的岗位，不动主人已经配好的
-        mine = lu["jobs"].setdefault(aid, {})
-        for k, v in js.items():
-            mine.setdefault(k, v)  # 在休息室的也行：派活按岗位找人时办公室没人会从休息室调
-    if enable:  # 刚导入：迁移好了就能直接用（重新检查不动主人的开关）
-        lu.setdefault("playbook", {})["enabled"] = True
-    save_config(cfg)
-    return rep
-
-
-def import_project_name(man_name):
-    """在“通用”里导入：按经验包名字新建一个项目（重名就加序号），项目文件夹放在 ~/agentbus 项目/ 下。"""
-    base = re.sub(r"[/\\]+", "-", (man_name or "导入的经验包").strip())[:30] or "导入的经验包"
-    ps, n, k = projects(), base, 1
-    while n in ps:
-        k += 1
-        n = f"{base}-{k}"
-    root = Path.home() / "agentbus 项目" / n
-    root.mkdir(parents=True, exist_ok=True)
-    create_project(n, str(root), "")
-    set_current(n)
-    return n
-
-
-def _job_alive(f):
-    try:
-        return pf.pid_alive(load_json(f, {}).get("pid"))
-    except (OSError, AttributeError):
-        return False
-
-
-def draft_playbook():
-    """让主位读项目里现成的文档，按经验包格式整理一份（已有经验包就写到 playbook.draft/ 等主人确认）。"""
-    import subprocess
-    cfg = load_config()
-    name, root, bus, _ = project()
-    if name == GENERAL:
-        raise ValueError("先选一个项目")
-    lead = lead_of(cfg)
-    if not lead or _sealed_of(lead, cfg):
-        raise ValueError("请先选择一位可用的主位来整理经验包。")
-    brief, target, docs = draft_brief(name, root, bus)
-    JOBS = HOME / "jobs"
-    JOBS.mkdir(parents=True, exist_ok=True)
-    log = open(JOBS / f"playbook-{name}.log", "w")
-    p = subprocess.Popen([*pf.cli_cmd(), "-p", name, "ask", lead, brief, "--new", "--tag", "复盘总结"],
-                         stdout=log, stderr=subprocess.STDOUT, cwd=str(root), **pf.group_kwargs())
-    (JOBS / f"playbook-{name}.json").write_text(json.dumps({"pid": p.pid, "target": str(target)}))
-    return {"lead": lead, "target": str(target), "docs": docs}
-
-
-def draft_brief(name, root, bus):
-    """整理经验包的任务书：已有经验包就写到 playbook.draft/（主人确认后替换），没有就直接写 playbook/。"""
-    docs = project_docs(root)
-    target = Path(bus) / ("playbook.draft" if (Path(bus) / "playbook" / "manifest.json").exists() else "playbook")
-    brief = f"""请把这个项目已有的工作经验整理成 agentbus 经验包，写到 `{target}/`。
-要读的文档：
-{chr(10).join('- ' + d for d in docs) or '- （项目里没找到现成文档，就根据任务板 ' + str(Path(bus) / 'board.jsonl') + ' 里的历史任务总结）'}
-
-格式：
-- manifest.json：name、version（"1.0"）、author、updated、description、caps_needed、source、changelog
-- workflow.md：整条工作流一张表（步、做什么、需要的能力、岗位词条）
-- steps/<两位序号-英文id>/SKILL.md：每一步一个，frontmatter 写 name / description / step / tags（只用 agentbus 职能词条）/ caps（只用 {', '.join(sorted(__import__('catalog').CAPS))}）/ scope（通用 或 本项目），正文写这一步怎么做
-- lessons.jsonl：一行一条 {{"id": "L001", "text": …, "tags": [词条], "scope": "通用|本项目", "source": …, "date": …}}；写给岗位和能力，不写给具体哪个 agent；只给主位看的规矩不要标“全流程”
-不要改这些原始文档，只新建经验包文件。做完回复：几步、几条经验、哪些内容拿不准。"""
-    return brief, target, docs
-
-
-def fit_playbook():
-    """融入主人习惯：把经验包要点 + 习惯出处 + 派活记录整理成材料，交给主位写装配建议 proposal.json。"""
-    import subprocess
-    import playbook
-    from config import ledger_read
-    cfg = load_config()
-    name, root, bus, _ = project()
-    pb = playbook.load(bus)
-    if not pb:
-        raise ValueError("这个项目还没有经验包")
-    lead = lead_of(cfg)
-    if not lead or _sealed_of(lead, cfg):
-        raise ValueError("请先选择一位可用的主位来整理经验包。")
-    d = playbook.pb_dir(bus)
-    ctx = d / ".fit-context.md"
-    ctx.write_text(playbook.fit_context(pb, root, bus, cfg, agents_dict(cfg), ledger_read()), "utf-8")
-    out = d / "proposal.json"
-    out.unlink(missing_ok=True)
-    brief = f"""你是主位。请帮主人把项目经验包「{pb['manifest'].get('name')}」融入他自己的工作习惯，给出一份装配建议。
-1. 读分析材料：{ctx}（经验包每一步、每条经验，主人习惯的出处，主人的阵容和派活记录）
-2. 逐个读材料里列出的“主人的习惯”文件，弄清主人自己的做法和偏好
-3. 对照着判断：每一步是直接用（use）、按主人习惯改（adapt，写清怎么改）还是跳过（skip）；每条经验用不用；哪里冲突；主人习惯里有、经验包里没有的规矩提炼成新条目；每一步交给哪个 agent 最合主人的习惯
-4. 只输出一个 JSON 文件到 {out}，格式：
-{playbook.FIT_SCHEMA}
-要求：每一步、每条经验都要给出判断；理由用一句大白话写给主人看；不确定的倾向 use；不要改任何其他文件。写完回复一句话：建议跳过几步、改几步、新增几条习惯。"""
-    JOBS = HOME / "jobs"
-    JOBS.mkdir(parents=True, exist_ok=True)
-    log = open(JOBS / f"fit-{name}.log", "w")
-    p = subprocess.Popen([*pf.cli_cmd(), "-p", name, "ask", lead, brief, "--new", "--tag", "决策建议"],
-                         stdout=log, stderr=subprocess.STDOUT, cwd=str(root), **pf.group_kwargs())
-    (JOBS / f"fit-{name}.json").write_text(json.dumps({"pid": p.pid, "start": time.time()}))
-    return {"lead": lead}
-
-
-def lead_of(cfg):
+def lead_of(cfg, *, coordinating=()):
     """主位（负责统筹的 agent）：最近在用 agentbus 统筹的那位（自动主位）> 阵容里指定的 > 第一个挂了“统筹管理”首选的。"""
     from config import active_lead
-    lead = active_lead(cfg)
+    lead = active_lead(cfg,coordinating=coordinating)
     if lead:
         return lead
     for aid, jobs in (cfg.get("jobs") or {}).items():
-        if jobs.get("cat:coord") == "prefer":
+        if jobs.get("cat:coord") == "prefer" and aid in agents_dict(cfg) and not _sealed_of(aid, cfg):
             return aid
     return None
 
@@ -1574,19 +1545,69 @@ def catalog():
 
 
 _cache = {}
+_still = {}
 
 
-def cached_state(project_name=None):
+# 悬浮窗和基地共用一次采样，账单、技能库等只发给基地。
+_HUD_FIELDS = ("desk","projects", "settings", "art", "names", "running", "recent", "project", "project_key",
+               "batch", "lead", "agents", "rooms", "offices", "hello", "chat_rev", "away", "join_ask")
+
+
+def _fast_changes():
+    """提前刷新的信号，分两份：开工收工和配置；各家 agent 的活动记录（干活时一直在变）。"""
+    home=Path.home()
+    paths=[HOME/"running",HOME/"config.json",HOME/"joined.json",LEDGER,HOME/"desktop-clients.json"]
+    paths.extend((HOME/"running").glob("*.json"))
+    work=[home/".opencodex"/"usage.jsonl"]
+    for path in (home/presence.OC,home/presence.ZC,home/".workbuddy/workbuddy.db"):
+        work.extend((path,Path(str(path)+"-wal")))
+    return tuple(presence.file_key(f) for f in paths),(tuple(presence.file_key(f) for f in work),presence.pulse())
+
+
+def _fresh(c, changes):
+    """这份快照还能不能用。都闲着：有动静立刻重算，没动静 1 秒看一次；有人在干活：记录一直在变，0.65 秒一次就够。"""
+    age=time.monotonic()-c[0]
+    if c[3][0]!=changes[0]:
+        return False
+    if c[3][1]!=changes[1]:
+        return c[5] and age<.65
+    return age<1
+
+
+def _body(c, hud):
+    if hud:
+        return c[2]
+    if c[1] is None:  # 主窗口要的整份，有人要才算
+        snapshot,more=c[4]
+        c[1]=json.dumps({**snapshot,**more()},ensure_ascii=False)
+    return c[1]
+
+
+def cached_state(project_name=None, *, hud=False):
     project_name = current_project() if project_name is None else project_name
     if project_name and project_name != GENERAL and project_name not in projects():
         raise ValueError("没有这个项目")
     with _lock:
         c = _cache.get(project_name)
-        if c and time.time() - c[0] < 1.5:
-            return c[1]
-        body = json.dumps(state(project_name), ensure_ascii=False)
-        _cache[project_name] = (time.time(), body)
-        return body
+        if c and time.monotonic() - c[0] < .18:
+            return _body(c, hud)
+        changes = _fast_changes()
+        if c and _fresh(c, changes):
+            return _body(c, hud)
+        if not _cache:  # 刚改过设置、装过东西：几秒内的旧结果也不要了
+            _still.clear()
+        sessions, later = [], []
+        snapshot = state(project_name, request_sessions=sessions, later=later, still=_still)
+        import desk_api
+        snapshot["desk"]=desk_api.pulse(sessions=sessions, running=snapshot.get("running",()))
+        brief = json.dumps({k: snapshot[k] for k in _HUD_FIELDS if k in snapshot}, ensure_ascii=False)
+        now = time.monotonic()
+        for key, entry in list(_cache.items()):
+            if now - entry[0] >= 1.5:
+                _cache.pop(key, None)
+        busy = any(a.get("state") == "working" for a in snapshot["agents"])
+        c = _cache[project_name] = [now, None, brief, _fast_changes() if not c else changes, (snapshot, later[0]), busy]
+        return _body(c, hud)
 
 
 # 只认本机自己：浏览器里别的网站（跨站请求、DNS 重绑定）一律拒绝，不然随便一个网页就能借 agentbus 派活、装东西
@@ -1596,6 +1617,14 @@ def _own_origins():
 
 
 class Handler(SimpleHTTPRequestHandler):
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".webp": "image/webp"}
+
+    def translate_path(self, path):
+        local = super().translate_path(path)
+        if _PACKED_ART and local.endswith(".png"):
+            return str(_image_file(Path(local)))
+        return local
+
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=str(UI), **kw)
 
@@ -1705,7 +1734,7 @@ class Handler(SimpleHTTPRequestHandler):
         return self._guard(self._do_get)
 
     # 读主人凭证 / 改东西的 GET 也要确认是本机同一个用户发的
-    _PEER_GET = ("/api/wallet", "/api/connectors", "/api/chat/file", "/api/shutdown", "/api/hudlog", "/api/brain", "/api/setup", "/api/feishu")
+    _PEER_GET = ("/api/desk","/api/wallet", "/api/connectors", "/api/chat/file", "/api/shutdown", "/api/hudlog", "/api/brain", "/api/setup", "/api/feishu")
 
     def _peer_ok(self):
         """连接对面必须是同一个系统用户的程序（挡住同一台电脑上的其他用户）。查不了的平台照常放行。"""
@@ -1734,7 +1763,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self.connection.settimeout(None)
             if len(self._body) < n:
                 return
-            if path in ("/api/wallet/test", "/api/chat/upload", "/api/balance/link", "/api/login", "/api/away"):  # 要联网很久 / 只存附件：不占全局配置锁（自己用 update_json 的锁）
+            if path.startswith("/api/desk/") or path in ("/api/wallet/test", "/api/chat/upload", "/api/balance/link", "/api/login", "/api/away", "/api/board/start", "/api/board/sort", "/api/board/req", "/api/board/paste", "/api/board/item", "/api/board/open", "/api/lead/route"):  # 要联网很久 / 只存附件：不占全局配置锁（自己用 update_json 的锁）
                 return self._do_post()
             with locked("config"):
                 return self._do_post()
@@ -1751,8 +1780,26 @@ class Handler(SimpleHTTPRequestHandler):
         if u.path.startswith(self._PEER_GET) and (not self._allowed() or not self._peer_ok()):
             return self._deny()
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        if u.path.startswith("/api/desk/"):
+            return self._desk("GET",u.path,q)
+        if u.path.startswith("/api/client-icon/"):
+            import desktop_clients
+            if not self._allowed():
+                return self._deny()
+            match=re.fullmatch(r"/api/client-icon/([a-z0-9-]{1,68})\.png",u.path)
+            data=desktop_clients.icon(match[1]) if match else None
+            if not data:
+                return self.send_error(404)
+            self.send_response(200)
+            self.send_header("Content-Type","image/png")
+            self.send_header("X-Content-Type-Options","nosniff")
+            self.send_header("Cache-Control","private, max-age=3600")
+            self.send_header("Content-Length",str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if u.path == "/api/state":
-            return self._json(cached_state(q.get("project")))
+            return self._json(cached_state(q.get("project"), hud=q.get("hud") == "1"))
         if u.path == "/api/job":  # 一单活的工作过程（悬浮窗、主界面队员详情用）
             import jobs
             rec = jobs.find(q.get("id", ""))
@@ -1768,7 +1815,7 @@ class Handler(SimpleHTTPRequestHandler):
         if u.path == "/api/catalog":
             return self._json(catalog())
         if u.path == "/api/events":
-            return self.sse(q.get("project"))
+            return self.sse(q.get("project"), hud=q.get("hud") == "1")
         if u.path == "/api/bill":
             b = q.get("batch")
             return self._json(bill(q.get("project") or project()[0], b if b else None))
@@ -1805,8 +1852,6 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(brain_options(q.get("agent", ""), q.get("fresh") == "1"))
             except ValueError as e:
                 return self._json({"error": str(e)}, 400)
-        if u.path == "/api/playbook":
-            return self._json(playbook_state())
         if u.path == "/api/messages":  # 留言：给这位 / 这位发出的，最近 30 条，带“对方读没读”
             aid = q.get("agent", "")
             _, _, bus, _ = project()
@@ -1887,7 +1932,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json({"ok": True, "app": "agentbus", "version": VERSION, "loop_age": round(time.time() - _loop_beat["t"]) if _loop_beat["t"] else None})
         return super().do_GET()
 
-    def sse(self, project_name):
+    def sse(self, project_name, *, hud=False):
         """有变化就推一份完整状态；两个界面（应用窗口、Claude 内置浏览器）同时连着也是同一份数据。"""
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -1896,19 +1941,32 @@ class Handler(SimpleHTTPRequestHandler):
         last, beat = None, time.time()
         try:
             while True:
-                body = cached_state(project_name)
-                h = hashlib.md5(body.encode()).hexdigest()
-                if h != last:
+                try:
+                    body = cached_state(project_name, hud=hud)
+                except ValueError:
+                    # 活跃项目变更时旧 SSE 连接可能仍在，回到当前有效项目。
+                    if project_name and project_name not in projects():
+                        project_name=None
+                        continue
+                    raise
+                if body != last:
                     self.wfile.write(b"data: " + body.encode() + b"\n\n")
                     self.wfile.flush()
-                    last, beat = h, time.time()
+                    last, beat = body, time.time()
                 elif time.time() - beat > 15:
                     self.wfile.write(b": ping\n\n")
                     self.wfile.flush()
                     beat = time.time()
-                time.sleep(1)
+                time.sleep(.24)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def _desk(self,method,path,data):
+        import desk_api
+        try:
+            return self._json(desk_api.request(method,path.split("/")[-1],data))
+        except (ValueError,KeyError,TypeError,RuntimeError,OSError,SystemExit) as exc:
+            return self._json({"error":str(exc)},400)
 
     def _do_post(self):
         if not self._allowed():
@@ -1933,12 +1991,16 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json({"error": "不是 JSON"}, 400)
         if not isinstance(data, dict):
             return self._json({"error": "要传一个 JSON 对象"}, 400)
+        if u.path.startswith("/api/desk/"):
+            return self._desk("POST",u.path,data)
         if u.path.startswith("/api/chat") and data.get("channel") is not None:
             import chat
             if not chat.valid(data["channel"]):
                 return self._json({"error": "频道名不对"}, 400)
-        if u.path == "/api/pack/mount":  # 经验包装到办公室 / 窗口的项目文件夹，或者卸下
+        if u.path == "/api/pack/mount":  # 挂载或卸下本机技能
             import config as _c
+            if data.get("on") and not _c.allowed_skill(data.get("pack") or ""):
+                return self._json({"error":"请选择技能库内的技能"},400)
             raw = _c.load_json(_c.CONFIG, {})
             ms = [m for m in raw.get("pack_mounts") or [] if not (m.get("pack") == data.get("pack") and m.get("office") == data.get("office") and m.get("dir") == data.get("dir"))]
             if data.get("on") and data.get("pack") and (data.get("office") or data.get("dir")):
@@ -2010,15 +2072,21 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json({"error": "这单已经做完了或者不存在"}, 404)
             try:
                 if u.path == "/api/job/stop":
-                    jobs.stop(rec)
+                    report = {}
+                    stopped = jobs.stop(rec, report=report,reason=data.get("reason") or "")
+                    _cache.clear()
+                    if not stopped:
+                        return self._json(dict(report, ok=False, error=report.get("note") or "工单已结束或无法确认停止结果"), 409)
+                    return self._json(dict(report, ok=True))
                 elif u.path == "/api/job/note":
-                    jobs.add_note(rec, data.get("text", ""), bool(data.get("interrupt")))
+                    msg=jobs.direction(rec, data.get("text", ""))
+                    return self._json({"ok":True,"message":msg})
                 else:  # 终端启动后才停止后台，后台进程退出后终端接续会话
                     from config import CLAUDE_SEALED, sealed
                     if sealed(rec.get("agent") or "") or rec.get("kind") == "claude":
                         raise ValueError(CLAUDE_SEALED)
                     sid = jobs.session_of(rec)
-                    cmd = jobs.resume_cmd(rec.get("kind"), sid)
+                    cmd, terminal_env = jobs.takeover_command(rec, sid)
                     if not cmd:
                         raise ValueError("这位队员的会话续不上（没有会话号或者它不支持续会话）")
                     from uuid import uuid4
@@ -2029,7 +2097,7 @@ class Handler(SimpleHTTPRequestHandler):
                         if time.time() - old.stat().st_mtime > 86400:
                             old.unlink(missing_ok=True)
                     ready = gates / f"takeover-{uuid4().hex}.ready"
-                    pf.open_terminal(pr.get("root") or str(Path.home()), cmd, gate=ready)
+                    pf.open_terminal(pr.get("root") or str(Path.home()), cmd, gate=ready, env=terminal_env)
                     if not jobs.stop(rec, takeover=True):
                         raise ValueError("工单已结束或后台进程未响应，终端不会接管。")
                     timer = threading.Timer(6, ready.touch)
@@ -2190,108 +2258,6 @@ class Handler(SimpleHTTPRequestHandler):
             except ValueError as e:
                 return self._json({"error": str(e)}, 400)
             return self._json({"ok": True})
-        if u.path == "/api/playbook/equip":
-            cfg = load_config()
-            name = project()[0]
-            if name == GENERAL:
-                return self._json({"error": "无项目时没有经验包"}, 400)
-            lu = cfg.setdefault("lineups", {}).setdefault(name, {"roster": cfg["roster"], "jobs": cfg["jobs"]})
-            eq = lu.setdefault("playbook", {"enabled": True, "steps_off": [], "lessons_off": []})
-            eq.setdefault("steps_off", []); eq.setdefault("lessons_off", [])
-            if "enabled" in data:
-                eq["enabled"] = bool(data["enabled"])
-            for kind, key in (("step", "steps_off"), ("lesson", "lessons_off")):
-                if kind in data:
-                    off = set(eq[key])
-                    (off.discard if data.get("on") else off.add)(data[kind])
-                    eq[key] = sorted(off)
-            save_config(cfg)
-            _cache.clear()
-            return self._json({"ok": True})
-        if u.path == "/api/playbook/fit":
-            try:
-                return self._json(fit_playbook())
-            except ValueError as e:
-                return self._json({"error": str(e)}, 400)
-        if u.path == "/api/playbook/apply":
-            import playbook
-            cfg = load_config()
-            name, _, bus, _ = project()
-            if data.get("drop"):  # 先不装：把建议收起来，什么都不改
-                prop = playbook.pb_dir(bus) / "proposal.json"
-                if prop.exists():
-                    prop.rename(prop.with_name("proposal.dropped.json"))
-                return self._json({"ok": True})
-            personal = playbook.apply_fit(bus, cfg, name, data)
-            save_config(cfg)
-            _cache.clear()
-            return self._json({"ok": True, "personal": len(personal["lessons"]), "adapt": len(personal["steps"])})
-        if u.path == "/api/playbook/merge":
-            import playbook
-            cfg = load_config()
-            name, root, bus, _ = project()
-            pb = playbook.load(bus)
-            if not pb:
-                return self._json({"error": "还没有经验包，先导入"}, 400)
-            lead = lead_of(cfg)
-            if not lead or _sealed_of(lead, cfg):
-                return self._json({"error": "请先选择一位可用的主位来整理经验包。"}, 400)
-            ctx = playbook.merge_context(pb, root, bus)
-            (playbook.pb_dir(bus) / ".merge-context.md").write_text(ctx, "utf-8")
-            import subprocess
-            subprocess.Popen([*pf.cli_cmd(), "-p", name, "ask", lead, ctx + "\n\n先只写出融合建议（三类），不要直接改文件，等主人确认。", "--new", "--tag", "复盘总结"],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=str(root), **pf.group_kwargs())
-            return self._json({"lead": lead, "mode": "job"})
-        if u.path == "/api/playbook/adopt-draft":  # 用按文档整理的新版替换经验包（旧版整个改名留着）
-            _, _, bus, _ = project()
-            d, dd = Path(bus) / "playbook", Path(bus) / "playbook.draft"
-            if not (dd / "manifest.json").exists():
-                return self._json({"error": "没有待替换的新版"}, 400)
-            if d.exists():
-                d.rename(d.with_name("playbook.bak-" + time.strftime("%m%d-%H%M%S")))
-            dd.rename(d)
-            _cache.clear()
-            return self._json({"ok": True})
-        if u.path in ("/api/playbook/export", "/api/playbook/import", "/api/playbook/migrate", "/api/playbook/lesson", "/api/playbook/archive"):
-            import base64
-            import playbook
-            name, root, bus, _ = project()
-            try:
-                if u.path == "/api/playbook/export":
-                    out, rep = playbook.export_pack(bus, root, data.get("hide_names", True))
-                    pf.reveal(out)  # 在访达 / 资源管理器里选中导出的文件
-                    return self._json({"ok": True, "path": str(out), "report": rep})
-                if u.path == "/api/playbook/import":
-                    raw = base64.b64decode(data.get("data", ""))
-                    created = None
-                    if name == GENERAL:  # 还没有项目（刚装好的新用户）：按经验包名字建一个
-                        import io
-                        import zipfile
-                        try:
-                            man = json.loads(zipfile.ZipFile(io.BytesIO(raw)).read("manifest.json").decode("utf-8"))
-                        except (zipfile.BadZipFile, KeyError, ValueError):
-                            raise ValueError("这不是经验包（缺 manifest.json）")
-                        created = import_project_name(man.get("name"))
-                        name, root, bus, _ = project(created)
-                    r = playbook.import_pack(bus, root, raw)
-                    r["created"], r["root"] = created, str(root)
-                    r["migration"] = migrate_playbook(name, root, bus, enable=True)  # 导入就按这台电脑迁移好，直接能用
-                elif u.path == "/api/playbook/migrate":
-                    r = {"migration": migrate_playbook(name, root, bus)}
-                elif u.path == "/api/playbook/lesson":
-                    r = {"id": playbook.decide(bus, data.get("pid", ""), bool(data.get("adopt")), data.get("text"))}
-                else:
-                    playbook.archive(bus, data.get("id", ""))
-                    r = {}
-            except (ValueError, KeyError) as e:
-                return self._json({"error": str(e).strip("'")}, 400)
-            _cache.clear()
-            return self._json(dict(r or {}, ok=True))
-        if u.path == "/api/playbook/draft":
-            try:
-                return self._json(draft_playbook())
-            except ValueError as e:
-                return self._json({"error": str(e)}, 400)
         if u.path.startswith("/api/wallet/") or u.path.startswith("/api/api-agent/"):
             import wallet
             try:
@@ -2483,12 +2449,24 @@ _server = None
 def serve(port=8790):
     global _server, _PORT
     _PORT = int(port)
+    import desk_api
     os.environ["AGENTBUS_PORT"] = str(_PORT)  # 派活、群聊这些子进程回调本服务时用同一个端口
     # 应用拉起服务时环境里没有中文编码：派活的子进程（opencode 等）拿到中文路径会变乱码、切不进目录
     if "UTF-8" not in (os.environ.get("LC_ALL") or os.environ.get("LC_CTYPE") or os.environ.get("LANG") or "").upper():
         os.environ["LANG"] = os.environ["LC_ALL"] = "en_US.UTF-8"
     os.environ.setdefault("PYTHONIOENCODING", "utf-8")
     os.environ.pop("PWD", None)  # 继承来的 PWD 可能是乱码（中文路径），opencode 会照它切目录然后失败
+    if os.getenv("AGENTBUS_STANDALONE"):
+        ThreadingHTTPServer.daemon_threads=True
+        _server=ThreadingHTTPServer(("127.0.0.1",port),Handler)
+        try:
+            desk_api.desk.hold()
+        except (OSError, sqlite3.Error):
+            pass  # 留不住也照常用，只是多几次磁盘读写
+        threading.Thread(target=desk_api.daemon,daemon=True,name="desk-local").start()
+        print(f"AgentBus Capsule http://127.0.0.1:{port}",flush=True)
+        _server.serve_forever()
+        return
     pf.proxy_env()  # 应用拉起的服务没有终端里的代理变量：从系统代理补上，派出去的 agent 才连得上外网
     # 老用户（已经有配置、但还没有装配标记）：当作已经装配过，不弹首次装配向导
     from config import CONFIG
@@ -2504,12 +2482,22 @@ def serve(port=8790):
     threading.Thread(target=detect_loop, daemon=True).start()
     ThreadingHTTPServer.daemon_threads = True
     _server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    # Only the server that successfully acquired the port may sample this user's desktop.
+    try:
+        desk_api.desk.hold()
+    except (OSError, sqlite3.Error):
+        pass  # 留不住也照常用，只是多几次磁盘读写
+    threading.Thread(target=desk_api.daemon,daemon=True,name="desk-local").start()
+    threading.Thread(target=desk_api.attention.capture_loop,daemon=True,name="attention-local").start()
     import feishu
     feishu.start()
     import away
     away.resume()
     print(f"agentbus：http://127.0.0.1:{port}", flush=True)
-    _server.serve_forever()
+    try:
+        _server.serve_forever()
+    finally:
+        desk_api.attention.flush()
 
 
 if __name__ == "__main__":

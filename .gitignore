@@ -9,3 +9,8 @@ release/
 *.bak-*
 *.bak
 ui/i18n/work/
+
+# agentbus 自己的运行数据（派活记录、任务板、会话），会随每次使用变化，不进版本库
+bus/*
+!bus/brief.md
+!bus/roles/

@@ -5,6 +5,7 @@ import datetime as dt
 import json
 import os
 import shutil
+import sys
 import time
 from pathlib import Path
 
@@ -142,7 +143,7 @@ def save_config(cfg):
     name = cfg.pop("_lineup_of", "")
     g = cfg.pop("_global", None)
     if name and g:
-        # 只更新阵容和职能，项目里别的设置（经验包装配等）原样保留
+        # 只更新阵容和职能，保留项目其他设置
         lu = dict((cfg.get("lineups") or {}).get(name) or {})
         lu.update(roster=cfg["roster"], jobs=cfg["jobs"])
         cfg.setdefault("lineups", {})[name] = lu
@@ -189,6 +190,8 @@ def cli_ready(agent):
 
 
 def installed(agent):
+    if sealed(agent):
+        return False
     if agent.get("run") == "api":
         import wallet
         return agent.get("account") in wallet.accounts()
@@ -205,8 +208,11 @@ def dispatch_backend(agent):
     return "api" if agent["run"] == "api" else "cli"
 
 
-DISPATCH_RULE = ("默认通过 AgentBus 的 CLI 派活，已配置的 API 队员按原路派活。CLI 未登录时，把 AgentBus 的 CLI 登录选项交给用户。"
-                 "只有确认 CLI 无法使用时才询问是否改用桌面端，等用户明确同意后再打开桌面端或发送任务。")
+DISPATCH_RULE = ("禁止把工作再派给自己、同执行器分身或上游。按岗位自动跳过，点名自派会被拦下。"
+                 "默认通过 AgentBus 的 CLI 派活，已配置的 API 队员按原路派活。CLI 未登录时，把 AgentBus 的 CLI 登录选项交给用户。"
+                 "只有确认 CLI 无法使用时才询问是否改用桌面端，等用户明确同意后再打开桌面端或发送任务。"
+                 "同一项目里给同一个队员派活默认接着它上次的会话（改稿、补一条都不用重新交代）；换了批次、换了完全不同的活、"
+                 "或 agentbus 提示会话已经很长时，自己判断加 --new 开新会话。")
 
 
 def doubao_cli_cmd():
@@ -228,6 +234,93 @@ def projects():
     return load_json(PROJECTS, {})
 
 
+MANIFEST = "项目.json"   # 项目根目录里的项目清单：台账、交接记录、进度脚本都写在这里，agentbus 只读（见 manifest）
+
+
+def manifest(name=None, root=None):
+    """项目自己的清单（<项目目录>/项目.json）。项目的东西归项目：换哪个 agent、接不接 agentbus 都从这里找。没有就是 {}。
+    常用键：当前批次、台账（json 路径）、台账生成（命令）、交接记录、进度（命令，{批次}）、需求变更（命令，{批次} {原因}）、可用脚本。"""
+    if root is None:
+        p = projects().get(name if name is not None else current_project())
+        root = p.get("root") if isinstance(p, dict) else None
+    if not root:
+        return {}
+    manifest_path=Path(root)/MANIFEST
+    if manifest_path.is_symlink():
+        return {}
+    d = load_json(manifest_path, {})
+    return d if isinstance(d, dict) else {}
+
+
+def last_handoff(root, n=2, limit=1500, *, batch=None):
+    """交接记录（项目清单的「交接记录」，markdown，一条一个 ## 标题）最后 n 条。"""
+    m = manifest(root=str(root))
+    try:
+        if not isinstance(m.get("交接记录"),str):
+            return ""
+        base=Path(root).resolve()
+        p=base / m["交接记录"]
+        if p.resolve()!=p or any(x.startswith(".") for x in p.relative_to(base).parts) or p.suffix.casefold() not in (".md",".txt",".markdown"):
+            return ""
+        import streams
+        with p.open("rb") as f:
+            f.seek(max(0,p.stat().st_size-160000))
+            text=streams.clean(f.read().decode("utf-8","ignore"))
+    except (OSError,ValueError,RuntimeError):
+        return ""
+    parts = ("\n"+text).split("\n## ")[1:]
+    batch=m.get("当前批次","") if batch is None else batch
+    if batch:
+        # 标准交接标题是“时间 · 作者 · 批次”。不将其他批次的最近进度送入本单。
+        def applies(part):
+            title=part.partition("\n")[0].split(" · ",2)
+            return len(title)<3 or title[2].strip() in ("",batch,"整个项目")
+        parts=[part for part in parts if applies(part)]
+    return ("\n\n".join("## " + p.strip() for p in parts[-n:]))[-limit:]
+
+
+def project_brief(root, *, agent="", batch=None):
+    """派活、握手时告诉 agent 项目自己的东西在哪（来自项目清单）。没有清单返回空字符串。"""
+    m = manifest(root=str(root))
+    if not m:
+        return ""
+    import knowledge
+    batch=m.get("当前批次","") if batch is None else batch
+    lines = [f"## 项目清单（{Path(root) / MANIFEST}）"]
+    if m.get("开工必读"):
+        docs=m["开工必读"]
+        required=docs if isinstance(docs,list) else [docs]
+        # 若有单独的批次文件，只提示对应批次，避免把全项目的往期要求带进本单。
+        scoped=knowledge.batch_document(Path(root).resolve(),m,batch)
+        if scoped:
+            full=str(Path(m["台账"]).with_suffix(".md"))
+            required=[x for x in required if x!=full]
+        if required:
+            lines.append("开工必读：" + "、".join(map(str,required)))
+    base=Path(root).resolve()
+    paths=list(dict.fromkeys(str(p.relative_to(base)) for key,p in knowledge.guides(base,m,batch,agent)
+                              if key in ("本批台账","复盘经验","项目经验","SOP") or p.name in ("GEMINI.md","AGENTS.md")))
+    if paths:
+        lines.append("本次先读对应手册和本批要求，再按索引选任务章节。"+"、".join(paths[:6]))
+    if m.get("台账"):
+        lines.append(f"需求台账：{m['台账']}" + (f"，用 {m['台账工具']}" if m.get("台账工具") else "")
+                     + "。客户和用户对本批的有效要求进台账。可复用做法优先引用项目文档，需要跨窗口复用再提议参考记忆。")
+    if m.get("交接记录"):
+        lines.append(f"交接记录：{m['交接记录']}。收工前写一条：干到哪、下一步、定了什么；换别的 agent 接手就靠它。")
+        h = last_handoff(root,batch=batch)
+        if h:
+            lines.append("最近的交接：\n" + h)
+    return "\n".join(lines)
+
+
+def run_project_cmd(root, args, timeout=120, **subs):
+    """跑项目清单里登记的命令（第一个参数是相对项目目录的路径，.py 用当前 Python 跑）；{键} 换成 subs 里的值。返回 CompletedProcess。"""
+    import subprocess
+    args = [str(a).format_map(type("D", (dict,), {"__missing__": lambda s, k: "{" + k + "}"})(subs)) for a in args]
+    return subprocess.run([sys.executable if args[0].endswith(".py") else "sh", str(Path(root) / args[0]), *args[1:]],
+                          cwd=root, capture_output=True, text=True, timeout=timeout)
+
+
 GENERAL = "通用"   # 项目选“无”时用的通用工作区
 
 
@@ -236,7 +329,7 @@ def current_project():
     return os.environ.get("AGENTBUS_PROJECT") or projects().get("_default") or ""
 
 
-def project_of_dir(d=None):
+def project_of_dir(d=None, *, registered_only=False):
     """派活时在哪个目录：落在哪个已登记项目的目录里就算哪个项目（取最深的那个）；
     不在任何项目里、又不是家目录 → 通用（以免把别的事记进当前项目的账）；家目录或根目录 → None（用当前默认项目）。"""
     try:
@@ -250,7 +343,7 @@ def project_of_dir(d=None):
         r = Path(p["root"]).resolve()
         if r != Path.home() and (d == r or r in d.parents) and len(r.parts) > depth:
             best, depth = name, len(r.parts)
-    if best:
+    if best or registered_only:
         return best
     if d in (Path.home(), Path("/")) or HOME in (d, *d.parents) or d.parent in (Path("/"), Path("/Volumes")):
         return None
@@ -266,6 +359,12 @@ def project_of_dir(d=None):
     return name
 
 
+def context_project(name=None):
+    """握手和检索跟随调用窗口。只匹配已登记项目，不因一次查询创建项目。"""
+    return name or os.environ.get("AGENTBUS_PROJECT") or project_of_dir(
+        os.environ.get("AGENTBUS_CWD") or os.getcwd(),registered_only=True)
+
+
 def project(name=None):
     """返回 (项目名, 项目目录, 总线目录, 当前批次)。项目为“无”时用通用工作区，目录是当前目录。"""
     ps = projects()
@@ -279,7 +378,8 @@ def project(name=None):
     p = ps[name]
     bus = Path(p["bus"])
     (bus / "runs").mkdir(parents=True, exist_ok=True)
-    return name, Path(p["root"]), bus, p.get("batch") or ""
+    m = manifest(root=p["root"])
+    return name, Path(p["root"]), bus, (m.get("当前批次") if "当前批次" in m else p.get("batch")) or ""
 
 
 def create_project(name, root=None, brief="", copy_lineup=True):
@@ -328,6 +428,10 @@ def set_current(name):
 def set_batch(name, batch):
     ps = projects()
     key = "_general" if not name or name == GENERAL else name
+    root = (ps.get(key) or {}).get("root")
+    if root and (Path(root) / MANIFEST).exists():  # 有项目清单：当前批次是项目的事，写回清单（不接 agentbus 的 agent 也看得到）
+        update_json(Path(root) / MANIFEST, lambda d: d.__setitem__("当前批次", batch))
+        return
     ps.setdefault(key, {})["batch"] = batch
     save_json(PROJECTS, ps)
 
@@ -379,11 +483,22 @@ def ledger_add(rec):
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
+from functools import lru_cache
+
+
 def ledger_read():
-    if not LEDGER.exists():
+    try:
+        st=LEDGER.stat()
+    except FileNotFoundError:
         return []
+    # _settled 会对单条记录做结算和校正，返回独立的顶层副本。
+    return [r.copy() for r in _ledger_rows(LEDGER,st.st_ino,st.st_size,st.st_mtime_ns)]
+
+
+@lru_cache(maxsize=1)
+def _ledger_rows(path,inode,size,mtime):
     out = []
-    for l in LEDGER.read_text("utf-8").splitlines():
+    for l in path.read_text("utf-8").splitlines():
         try:
             out.append(json.loads(l))
         except json.JSONDecodeError:
@@ -411,7 +526,8 @@ def _settled():
 
 def _merge_overlaps(recs):
     """同一种额度上时间重叠的几次派活，余额差会互相混进去：合成一组，组的总消耗 = 第一单开始前 − 最后一单结束后，
-    再按 token 比例分给组里每一单（没有 token 就平分）。"""
+    再按 token 比例分给组里每一单。组里有一单缺 token 数时 token 比例算不准（缺的那单会被算成 0、全部消耗落到别人头上），
+    改按时长分摊，并在这单的 cost 里标 split="time"（估算）。"""
     # (额度字段, 账单字段, 是否“已用百分比”：百分比越用越大，余额越用越小)
     for billing, fields in (("deepseek", (("total", "cny", False),)),
                             ("codex", (("five_hour", "five_hour", True), ("weekly", "weekly", True), ("credits", "credits", False)))):
@@ -431,10 +547,15 @@ def _merge_overlaps(recs):
                 continue
             last = max(g, key=lambda r: r["end"])
             weights = [((r.get("tokens") or {}).get("total") or 0) for r in g]
+            split = "tokens"
+            if not all(weights):
+                weights, split = [max(0.0, (r.get("end") or 0) - (r.get("start") or 0)) for r in g], "time"
             if not sum(weights):
                 weights = [1] * len(g)
             for r, w in zip(g, weights):
-                c = dict(r.get("cost") or {}, ok=True, merged=len(g))
+                c = dict(r.get("cost") or {}, ok=True, merged=len(g), split=split)
+                if split == "time":
+                    c["note"] = "同组有一单缺 token 数，按时长估算分摊"
                 for qf, cf, used in fields:
                     try:
                         diff = float(g[0]["before"][qf]) - float(last["after"][qf])
@@ -454,16 +575,19 @@ def bill(project_name=None, batch=None):
     per = {}
     for r in recs:
         a = per.setdefault(r["agent"], {"agent": r["agent"], "runs": 0, "seconds": 0, "cny": 0.0,
-                                        "five_hour": 0.0, "weekly": 0.0, "credits": 0.0, "tokens": 0, "unknown": 0})
+                                        "five_hour": 0.0, "weekly": 0.0, "credits": 0.0, "tokens": 0, "unknown": 0, "estimated": 0})
         a["runs"] += 1
         a["seconds"] += r.get("seconds") or 0
         a["tokens"] += (r.get("tokens") or {}).get("total") or 0
         d = r.get("cost") or {}
         if not d.get("ok"):
             a["unknown"] += 1
+        elif d.get("split") == "time":
+            a["estimated"] += 1
         for k in ("cny", "five_hour", "weekly", "credits"):
             if isinstance(d.get(k), (int, float)):
-                a[k] = round(a[k] + d[k], 4)
+                v = max(0, d[k]) if k in ("five_hour", "weekly") else d[k]  # 期间额度重置过，差值是负的，不能抵掉别的单
+                a[k] = round(a[k] + v, 4)
     return {"records": recs[-200:], "per_agent": list(per.values()),
             "total_cny": round(sum(a["cny"] for a in per.values()), 4)}
 
@@ -474,33 +598,50 @@ ROOMS_FILE = HOME / "rooms.json"  # 单间：一个主位窗口（协同会话�
 LEAD_FRESH = 12 * 3600  # 这么久没动静的“自动主位”就不算了，退回阵容里指定的
 
 # MCP 握手时客户端报的名字 → agentbus 里的 agent id
-CLIENTS = {"claude": "claude", "codex": "codex", "opencode": "opencode", "zcode": "zcode", "gemini": "gemini",
+CLIENTS = {"antigravity": "gemini", "反重力": "gemini", "claude": "claude", "codex": "codex", "opencode": "opencode", "zcode": "zcode", "gemini": "gemini",
            "codebuddy": "codebuddy", "workbuddy": "codebuddy", "qwen": "qwen", "kimi": "kimi", "cursor": "cursor", "dsh": "dsh"}
 
 
 def agent_of_client(name):
     n = (name or "").lower()
-    return next((aid for key, aid in CLIENTS.items() if key in n), None)
+    import desktop_clients
+    return desktop_clients.client_id(n) or next((aid for key, aid in CLIENTS.items() if key in n), None)
+
+
+def sender_id(value=None):
+    """Map sender aliases only. Unattributed work must never inherit the last office."""
+    value = (value or "").strip()
+    name = value.casefold()
+    if name in ("antigravity", "agy", "反重力", "gemini", "antigravity.app"):
+        return "gemini"
+    return value if value and name != "claude" else "unknown"
 
 
 def whoami():
-    """当前这个进程是谁在用 agentbus：队员身份（派活时 agentbus 设的）> 从外壳的环境变量认 > None。"""
+    """优先明确的派活身份，其次匹配已核实的桌面宿主、环境标记和进程来历。"""
     env = os.environ
-    if env.get("AGENTBUS_SELF"):
-        return env["AGENTBUS_SELF"]
+    if env.get("AGENTBUS_SELF") and sender_id(env["AGENTBUS_SELF"])!="unknown":
+        return sender_id(env["AGENTBUS_SELF"])
     if env.get("CLAUDECODE") or env.get("CLAUDE_CODE_SESSION_ID") or env.get("CLAUDE_CODE_ENTRYPOINT"):
-        return "claude"
+        return "unknown"
+    owner=None
+    if sys.platform=="darwin" and not worker_context() and not env.get("AGENTBUS_FEISHU"):
+        import jobguard, desktop_clients
+        owner=jobguard.desktop_owner(os.getppid())
+        # 真实宿主比子命令继承的通用标记可靠。明确派活身份仍在最上面优先。
+        if owner and owner in desktop_clients.registry():
+            return owner
+    if any(k.startswith(("ANTIGRAVITY_", "AGY_", "GEMINI_CLI")) for k in env) or "antigravity" in env.get("TERM_PROGRAM", "").lower():
+        return "gemini"
     if any(k.startswith("CODEX_") for k in env):
         return "codex"
     if env.get("OPENCODE") or any(k.startswith("OPENCODE_") for k in env):
         return "opencode"
     if any(k.startswith("ZCODE") for k in env):
         return "zcode"
-    if any(k.startswith(("GEMINI_CLI", "GEMINI_CLI_")) for k in env):
-        return "gemini"
     if any(k.startswith("CODEBUDDY") for k in env):
         return "codebuddy"
-    return None
+    return owner
 
 
 CLAUDE_SEALED = "Claude 已永久封印，AgentBus 不会启动它。"
@@ -515,6 +656,8 @@ def sealed(agent, cfg=None):
     cmd = agent.get("cmd")
     exe = cmd[0] if isinstance(cmd, list) and cmd else agent.get("bin")
     executable = str(exe or "").replace("\\", "/").rsplit("/", 1)[-1].casefold()
+    if agent.get("run")=="api" and "claude" in str(agent.get("model") or "").casefold():
+        return True
     return executable in {"claude", "claude.exe", "claude.cmd", "claude.bat", "claude.app"} or any(
         str(agent.get(key) or "").casefold() == "claude" for key in ("id", "run", "clone_of")
     )
@@ -528,9 +671,40 @@ def is_working_as_member(agent):
     return False
 
 
+def worker_context(transcript=None):
+    """按当前执行器的来历判断，不能因为另一个 Codex 在接活就挡掉本人的桌面窗口。"""
+    e = os.environ
+    if e.get("AGENTBUS_CODEX_WORKER") or e.get("AGENTBUS_DEPTH","0").strip() not in ("","0"):
+        return True
+    if e.get("AGENTBUS_DESK_ID") and not e.get("AGENTBUS_HEADLESS"):
+        return True
+    for p in (e.get("CODEX_HOME"),transcript):
+        if p and isinstance(p,str) and "codex-workers" in p:
+            try:
+                if (HOME.resolve()/"codex-workers") in Path(p).resolve().parents:
+                    return True
+            except (OSError,ValueError,RuntimeError):
+                pass
+    return False
+
+
 def touch_lead(agent, via="", conv=""):
     """有 agent 在用 agentbus 统筹（MCP 接入、握手、派活）：记成当前主位。队员（派活层数 ≥ 1）不算。"""
-    if not agent or os.environ.get("AGENTBUS_FEISHU") or int(os.environ.get("AGENTBUS_DEPTH", "0")) > 0 or is_working_as_member(agent):
+    agent = sender_id(agent)
+    if agent == "unknown" or os.environ.get("AGENTBUS_FEISHU") or os.environ.get("AGENTBUS_CHAT") or worker_context():
+        return
+    known=agents_dict()
+    external=agent not in known
+    if external:
+        import desktop_clients
+        if via not in ("ask","mcp") or agent not in desktop_clients.registry():
+            return
+        if via=="mcp":
+            joined=load_json(HOME/"joined.json",{})
+            rec=joined.get(conv[:12]) if isinstance(joined,dict) else None
+            if not conv or not isinstance(rec,dict) or rec.get("declined") or rec.get("agent")!=agent:
+                return
+    elif sealed(known[agent]):
         return
     if conv:  # 单间登记：哪个窗口、谁在统筹、在哪个文件夹（悬浮窗给单间起名用）
         r = load_json(ROOMS_FILE, {}).get(conv[:12]) or {}
@@ -540,43 +714,36 @@ def touch_lead(agent, via="", conv=""):
                 cutoff = time.time() - 7 * 86400
                 return {k: v for k, v in rooms.items() if v.get("t", 0) > cutoff}
             update_json(ROOMS_FILE, put)
+    if external:
+        # 临时统筹的有效期跟随真实协作窗口或工单，不覆盖可接单的默认主位。
+        return
     cur = load_json(LEAD_FILE, {})
     if cur.get("agent") == agent and time.time() - cur.get("t", 0) < 60:
         return  # 一分钟内重复的不写
     save_json(LEAD_FILE, {"agent": agent, "via": via, "conv": conv[:12], "t": time.time()})
 
 
-def active_lead(cfg=None):
+def active_lead(cfg=None, *, coordinating=()):
     """现在的主位：开着“自动主位”（默认开）时，取最近在用 agentbus 统筹的那位；否则 / 没有就用阵容里指定的。"""
     cfg = cfg or load_config()
     auto = (cfg.get("settings") or {}).get("lead_auto", True)
     cur = load_json(LEAD_FILE, {})
-    if auto and cur.get("agent") in agents_dict(cfg) and time.time() - cur.get("t", 0) < LEAD_FRESH:
-        return cur["agent"]
-    return cfg["roster"].get("lead")
+    known = agents_dict(cfg)
+    auto_id = cur.get("agent") if auto and time.time() - cur.get("t", 0) < LEAD_FRESH else None
+    if auto and coordinating and auto_id not in coordinating:
+        import desktop_clients
+        external=desktop_clients.registry()
+        for key in coordinating:
+            if key not in known and key in external:
+                return key
+    for value in (auto_id, cfg["roster"].get("lead")):
+        key = sender_id(value)
+        if key in known and not sealed(known[key], cfg):
+            return key
+    return None
 
 
-# ---------- 经验包：装到办公室 / 窗口的项目文件夹 ----------
-# 经验包本身放在某个总线目录的 playbook/ 里（项目自带的，或导入到 ~/.agentbus/packs/<名字>/ 的）。
-# 装到办公室：这位主位派活时都带上；装到文件夹：在这个文件夹（及子文件夹）里派活都带上。记在 config.json 的 pack_mounts。
-PACKS = HOME / "packs"
-
-
-def pack_library():
-    out = []
-    seen = set()
-    buses = [(n, Path(p["bus"])) for n, p in projects().items() if not n.startswith("_") and isinstance(p, dict) and p.get("bus")]
-    buses += [(d.name, d) for d in sorted(PACKS.glob("*")) if d.is_dir()] if PACKS.exists() else []
-    for name, bus in buses:
-        m = load_json(bus / "playbook" / "manifest.json", None)
-        if not m or str(bus) in seen:
-            continue
-        seen.add(str(bus))
-        out.append({"id": str(bus), "kind": "pack", "name": m.get("name") or name, "version": m.get("version"), "project": name, "desc": m.get("description", "")})
-    return out
-
-
-SKILL_DIRS = [("Claude", Path.home() / ".claude" / "skills"), ("GPT", Path.home() / ".codex" / "skills"), ("通用", Path.home() / ".agents" / "skills")]
+SKILL_DIRS = [("GPT", Path.home() / ".codex" / "skills"), ("通用", Path.home() / ".agents" / "skills")]
 
 
 def _skill_meta(f):
@@ -595,7 +762,7 @@ def _skill_meta(f):
 
 
 def skill_library():
-    """本机装着的 skill（Claude / GPT / 通用目录），和经验包一样可以装到办公室或文件夹。"""
+    """本机技能可按办公室或文件夹挂载。"""
     out = []
     for owner, d in SKILL_DIRS:
         for f in sorted(d.glob("*/SKILL.md")) if d.exists() else []:
@@ -605,18 +772,14 @@ def skill_library():
 
 
 def pack_mounts(cfg=None):
-    return list(((cfg or load_config()).get("pack_mounts")) or [])
+    return [m for m in ((cfg or load_config()).get("pack_mounts") or [])
+            if isinstance(m, dict) and m.get("pack") and allowed_skill(m["pack"])]
 
 
-def mounted_packs(cfg, office=None, folder=None):
-    """派活时该带哪些经验包：装在这位主位办公室上的 + 装在这个文件夹（或它的上级）上的。返回总线目录列表。"""
-    out = []
-    f = Path(folder).resolve() if folder else None
-    for m in pack_mounts(cfg):
-        hit = (office and m.get("office") == office) or (f and m.get("dir") and (f == Path(m["dir"]) or Path(m["dir"]) in f.parents))
-        if hit and m.get("pack") not in out and (Path(m["pack"]) / "playbook" / "manifest.json").exists():
-            out.append(m["pack"])
-    return out
+def allowed_skill(folder):
+    path = Path(folder).resolve()
+    return any(d.resolve() == path.parent for _, d in SKILL_DIRS) and (path / "SKILL.md").is_file() and not (path / "SKILL.md").is_symlink()
+
 
 
 def mounted_skills(cfg, office=None, folder=None):

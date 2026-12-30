@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-main-material"
+description = "Enables the main_material command without any pre-configured scope."
+commands.allow = ["main_material"]
+
+[[permission]]
+identifier = "deny-main-material"
+description = "Denies the main_material command without any pre-configured scope."
+commands.deny = ["main_material"]

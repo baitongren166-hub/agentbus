@@ -4,24 +4,25 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>agentbus</title>
-<link rel="icon" href="assets/app-icon-128.png">
+<link rel="icon" href="assets/app-icon-128.png?v=cats1">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="desk.css">
+<link rel="stylesheet" href="capsule.css">
+<link rel="stylesheet" href="spend.css">
+<link rel="stylesheet" href="ask.css">
+<link rel="stylesheet" href="main.css">
 </head>
 <body>
 <div class="app">
   <nav class="rail" aria-label="主导航">
-    <div class="logo" aria-hidden="true"><img src="assets/app-icon-128.png" alt=""></div>
+    <div class="logo" aria-hidden="true"><img src="assets/app-icon-128.png?v=cats1" alt=""></div>
+    <a class="nav" href="#log" data-page="log"></a>
     <a class="nav" href="#base" data-page="base"></a>
-    <a class="nav" href="#chat" data-page="chat"></a>
-    <a class="nav" href="#office" data-page="office"></a>
-    <a class="nav" href="#team" data-page="team"></a>
-    <a class="nav" href="#playbook" data-page="playbook"></a>
-    <a class="nav" href="#quests" data-page="quests"></a>
     <a class="nav" href="#report" data-page="report"></a>
-    <a class="nav" href="#feishu" data-page="feishu"></a>
+    <a class="nav" href="#focus" data-page="focus"></a>
+    <a class="nav" href="#memory" data-page="memory"></a>
     <a class="nav" href="#settings" data-page="settings"></a>
     <div class="rail-foot">
-      <button class="proj" id="proj" title="切换 / 新建项目"></button>
       <span class="live-dot" id="live" title="实时同步"></span>
     </div>
   </nav>
@@ -30,6 +31,13 @@
 <div id="layer"></div>
 <script src="i18n/en.js"></script>
 <script src="shared.js"></script>
+<script src="figure.js"></script>
+<script src="motion.js"></script>
+<script src="capsule.js"></script>
+<script src="spend.js"></script>
+<script src="ask.js"></script>
+<script src="records.js"></script>
+<script src="desk.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

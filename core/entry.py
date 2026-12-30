@@ -21,6 +21,12 @@ def main():
     elif mode == "mcp":
         import mcp_server
         mcp_server.main()
+    elif mode == "zcode-stream":
+        import zcode_stream
+        sys.exit(zcode_stream.main())
+    elif mode == "codex-thread":
+        import codex_thread
+        sys.exit(codex_thread.main())
     else:
         sys.exit(f"不认识：{mode}（可用 serve / cli / mcp）")
 

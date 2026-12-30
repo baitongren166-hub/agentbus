@@ -1,6 +1,6 @@
 [package]
 name = "agentbus"
-version = "0.6.1"
+version = "0.7.0"
 edition = "2021"
 
 [build-dependencies]
@@ -9,6 +9,10 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 serde_json = "1"
 tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
 
 [profile.release]
 opt-level = "s"

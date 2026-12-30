@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CJK = re.compile(r"[㐀-鿿！-～　-〿]")
-FILES = ["ui/app.js", "ui/hud.js", "ui/hud-stage.js", "ui/shared.js", "ui/index.html", "ui/hud.html"]
+FILES = ["ui/app.js", "ui/hud.js", "ui/hud-stage.js", "ui/shared.js", "ui/desk.js", "ui/figure.js", "ui/index.html", "ui/hud.html"]
 
 
 def literals(src):
@@ -157,7 +157,7 @@ def main():
 
 
 # ---------- 后端送到界面上的短文案（职能分类、额度文字、动态、系统消息……） ----------
-PY = ["core/catalog.py", "core/quota.py", "core/activity.py", "core/chat.py", "core/service.py", "core/setup.py", "core/wallet.py", "core/update.py", "core/config.py", "core/brains.py", "core/scheduler.py", "core/connectors.py"]
+PY = ["core/catalog.py", "core/quota.py", "core/activity.py", "core/chat.py", "core/service.py", "core/setup.py", "core/wallet.py", "core/update.py", "core/config.py", "core/brains.py", "core/scheduler.py", "core/connectors.py", "core/ask.py", "core/spend.py"]
 
 
 def py_keys():

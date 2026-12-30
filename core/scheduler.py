@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 import pf
-from config import HOME, load_config, load_json, save_json
+from config import HOME, load_config, load_json, save_json, update_json
 
 LOCKS = HOME / "locks"
 SCREEN_TAGS = {"录屏", "操控桌面应用", "操控浏览器", "填写表单", "手机 / 模拟器操作"}
@@ -79,20 +79,36 @@ class acquire:
         self.slot, self.limit, self.slot_name = wallet_slot(agent, st)
         self.who = {"agent": agent_id, "name": agent.get("name"), "task": task[:60], "pid": os.getpid(), "since": time.time()}
         self.held, self.waited = [], 0.0
+        self.extra_locks=[]
 
     def _mark(self, why):
         if self.running and self.running.exists():
-            r = load_json(self.running, {})
-            if why:
-                r["queued"] = why
-            else:
-                r.pop("queued", None)
-            save_json(self.running, r)
+            def changed(row):
+                if not row or row.get("cancel") or row.get("stop"):
+                    raise KeyboardInterrupt()
+                if why:
+                    row["queued"]=why
+                else:
+                    row.pop("queued",None)
+            update_json(self.running,changed)
 
     def __enter__(self):
         t0, said = time.time(), None
         need = ([("screen", 1, "屏幕")] if self.screen else []) + [(self.slot, self.limit, self.slot_name)]
+        import hashlib
+        need.extend(("resource-"+hashlib.sha256((label+":"+value).encode()).hexdigest()[:22],1,label) for label,value in sorted(self.extra_locks))
         while True:
+            if self.running:
+                rec=load_json(self.running,{})
+                if not rec or rec.get("cancel") or rec.get("stop"):
+                    raise KeyboardInterrupt()
+                if rec.get("desk_group"):
+                    import desk
+                    if desk.gate(rec["desk_group"])=="这组已暂停接单":
+                        self._mark("任务组已暂停")
+                        said="任务组已暂停"
+                        time.sleep(1)
+                        continue
             got, why = [], None
             for name, n, label in need:
                 f = _try(name, n, self.who)

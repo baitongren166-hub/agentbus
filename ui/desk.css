@@ -1,0 +1,328 @@
+/* 与悬浮窗共用玻璃、字色、字号和圆角。 */
+.dk { --dk-bg:#2b2a2f;--dk-panel:#252428;--dk-mark:#9de3cd;--dk-rule:var(--glass-3);--dk-control:var(--glass-2);--dk-danger:#ffaaa5;--dk-code:#cccbd1;--dk-time:#aba9b2;--dk-mono:12px/1.55 ui-monospace,"SF Mono",Menlo,monospace;
+  display:block;position:relative;box-sizing:border-box;min-height:0;min-width:0;height:100%;color:var(--ink);font:12px/1.5 var(--font);text-align:left;container-type:inline-size; }
+.dk-main {--dk-bg:var(--surface-2);--dk-panel:var(--surface);--dk-rule:var(--line-2);--dk-control:var(--surface-3);--dk-mark:#3fa087;--dk-code:var(--ink-2);--dk-time:var(--ink-2);--dk-danger:#c03a2b;--accent:var(--accent-2);flex:1;background:var(--surface);overflow:hidden;font-size:13px;}
+.dk-whole.ac-whole .dk-main {border-radius:var(--r-lg);box-shadow:var(--shadow-1)}
+.dk * {box-sizing:border-box}
+.dk [hidden] {display:none!important}
+.dk button,.dk input,.dk select,.dk textarea {font:inherit;color:inherit;outline-offset:2px}
+.dk input,.dk select,.dk textarea {min-width:0;background:var(--dk-control);border:1px solid transparent;border-radius:8px;padding:5px 8px;max-width:100%;user-select:text;-webkit-user-select:text}
+.dk input:focus,.dk textarea:focus,.dk select:focus {border-color:var(--accent);outline:0}
+.dk textarea {resize:none;line-height:1.5;min-height:32px}
+.dk button {display:inline-flex;gap:4px;align-items:center;justify-content:center;white-space:nowrap;height:27px;cursor:pointer;border:0;border-radius:8px;background:transparent;padding:0 8px;flex-shrink:0;color:var(--ink-2)}
+.dk button:hover,.dk button:focus-visible,.dk button.on {background:var(--dk-control);color:var(--ink)}
+.dk button:disabled {opacity:.5;pointer-events:none}
+.dk .dk-primary {color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,transparent);font-weight:600}
+.dk .dk-primary:hover {background:color-mix(in srgb,var(--accent) 19%,transparent);color:var(--accent)}
+.dk .dk-bad,.dk .dk-failed,.dk-error,.dk-stderr {color:var(--dk-danger)!important}
+.dk .dk-running,.dk .dk-progress,.dk .dk-accepted {color:var(--dk-mark)}
+.dk .dk-replied,.dk .dk-control,.dk .dk-paused {color:var(--accent)}
+.dk small,.dk .dk-stat {font:11.5px/1.4 var(--font);color:var(--dk-time)}
+.dk .dk-msg {position:absolute;z-index:6;bottom:52px;left:50%;transform:translateX(-50%);width:max-content;max-width:94%;border-radius:9px;background:var(--dk-panel);box-shadow:0 4px 20px #0003;border:1px solid var(--dk-rule);color:var(--ink);padding:9px 15px;overflow-wrap:anywhere}
+.dk-canvas,.dk-view,.dk-list {height:100%;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.dk-grid {min-width:0;min-height:0;flex:1;display:flex}
+.dk-view{flex:1}
+.dk-list{flex:none;width:clamp(226px,28%,310px);border-right:1px solid var(--dk-rule);padding-right:8px}
+.dk-line,.dk-head,.dk-bar,.dk-bottom,.dk-banner,.dk-tools,.dk-person,.dk-modes,.dk-sheet-head {display:flex;align-items:center;gap:6px;min-width:0}
+.dk-banner {margin:0 12px;gap:4px;background:var(--dk-control);border-radius:10px;padding:3px 8px;color:var(--accent)}
+.dk-banner span,.dk-sheet-head span,.dk-line input,.dk-line h3,.dk-line b,.dk-tools .dk-stat {flex:1;min-width:0}
+.dk-banner span,.dk-head b,.dk-head small,.dk-job em,.dk-stat {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}
+.dk-head {flex:none;padding:9px 13px 6px;margin:0;font:600 14px var(--round);min-height:0}
+.dk-person {flex:1;gap:9px}
+.dk-person>div {min-width:0;flex:1}
+.dk-person small {margin-top:3px}
+.dk .dk-choice {background:none;border:0;height:22px;color:var(--ink);margin-left:-3px;padding:0;cursor:pointer;overflow:hidden;text-overflow:ellipsis}
+.dk .dk-modes {background:var(--dk-control);gap:0;border-radius:10px;padding:2px;flex:none}
+.dk .dk-modes button,.dk-tools button {height:24px;font:11.5px var(--font);padding:0 8px}
+.dk .dk-modes .on {background:var(--dk-rule)}
+.dk .dk-add {font-size:18px}
+.dk-tools {flex:none;gap:3px;margin:0 13px 7px}
+.dk .dk-q,.dk .dk-project {width:110px;height:25px;max-width:26%;padding:2px 6px;font-size:11.5px}
+.dk .dk-project {cursor:pointer}
+.dk .dk-stat {text-align:right;margin-right:3px}
+.dk-bottom {flex:none;flex-wrap:wrap;padding:9px 12px 10px}
+.dk-bottom .dk-input {flex:1 1 170px;font-size:13px;height:34px;min-height:34px;max-height:74px;resize:vertical}
+.dk-bar {margin-left:auto;gap:1px;flex-wrap:wrap}
+.dk-bar button {font-size:12px;padding:0 7px}
+.dk-log,.dk-scroll,.dk-inside,.dk-joblist {min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#938c9566 transparent;flex:1}
+.dk-log {margin:0 10px;background:var(--dk-bg);border-radius:12px;padding:6px 13px 12px;color:var(--ink);overflow-wrap:anywhere;font:13.5px/1.65 var(--font);user-select:text;-webkit-user-select:text;overflow-anchor:none}
+.dk-log:empty::after{content:"正在读取工作记录…";color:var(--ink-3);font-size:12px}
+.dk-log p,.dk-rule p {margin:8px 0;white-space:pre-wrap}
+.dk-say,.dk-event {display:flex;gap:9px;align-items:baseline;min-width:0}
+.dk-say p,.dk-event p {min-width:0}
+.dk-say::before {content:"";flex:none;align-self:flex-start;margin:8px 0 0 1px;width:6px;height:6px;background:var(--dk-mark);border-radius:50%}
+.dk-event {font-size:12.5px;gap:8px}
+.dk-event small {flex:none;opacity:.85;font-size:10.5px;color:inherit}
+.dk-system {color:var(--dk-time)}
+.dk-md {min-width:0;flex:1}
+.dk-md>:first-child,.dk-md>div>:first-child {margin-top:0}
+.dk-md>:last-child,.dk-md>div>:last-child {margin-bottom:0}
+.dk-md h5 {margin:14px 0 4px;font:650 1em/1.5 var(--round)}
+.dk-md :is(ul,ol) {margin:6px 0;padding-left:20px}
+.dk-md li {margin:3px 0;white-space:pre-wrap}
+.dk-md pre {margin:8px 0;padding:8px 10px;border-radius:8px;background:var(--dk-control);overflow-x:auto}
+.dk-table {margin:8px 0;overflow-x:auto}
+.dk-table table {width:100%;border-collapse:collapse;font-size:.94em}
+.dk-table :is(th,td) {padding:6px 8px;border:1px solid var(--dk-rule);text-align:left;vertical-align:top}
+.dk-table th {font-weight:600;white-space:nowrap;background:var(--dk-control)}
+.dk-say {margin:8px 0}
+.dk-brief {margin:6px 0 10px;padding:9px 12px;border-radius:10px;border:1px solid var(--dk-rule);background:var(--dk-panel)}
+.dk-brief>small {display:block;margin-bottom:3px}
+.dk-brief summary {align-items:baseline}
+.dk-brief summary small {flex:none}
+.dk-brief summary span {flex:1;min-width:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.dk-brief[open] summary span {visibility:hidden;-webkit-line-clamp:1}
+.dk-brief .dk-detail {margin-top:8px}
+.dk pre,.dk code,.dk-block summary {font:var(--dk-mono);white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;user-select:text;-webkit-user-select:text}
+.dk code {background:var(--dk-control);padding:2px 4px;border-radius:4px}
+.dk pre {margin:0;color:var(--dk-code)}
+.dk-block {margin:1px 0;color:var(--dk-code)}
+.dk summary {display:flex;gap:8px;align-items:center;cursor:pointer;list-style:none}
+.dk summary::-webkit-details-marker {display:none}
+.dk summary::before {content:"›";display:inline-block;width:8px;flex:none;font:16px/1 monospace;color:var(--dk-time)}
+.dk details[open]>summary::before {transform:rotate(90deg)}
+.dk-block summary {white-space:nowrap;padding:3px 0}
+.dk-block summary:hover {color:var(--ink)}
+.dk-block .dk-cmd {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dk-block summary span:last-child {font-size:11px;color:var(--dk-mark)}
+.dk-block summary .dk-ok:last-child {opacity:.7}
+.dk-block.dk-bad summary span:last-child {color:inherit}
+.dk-main .dk-block.dk-bad {color:var(--dk-code)!important}
+.dk-main .dk-block.dk-bad summary span:last-child {color:var(--dk-danger)}
+.dk-block .dk-detail {padding:0 10px;border-left:1px solid var(--dk-rule);margin:4px 0 7px 15px;max-height:212px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;overscroll-behavior:contain}
+.dk-log [data-dk=more]{display:flex;margin:0 auto;font-size:12px;color:var(--accent)}
+.dk .dk-empty {display:flex;align-items:center;justify-content:center;flex-direction:column;height:100%;color:var(--ink-2);text-align:center}
+.dk-empty .i {width:26px;height:26px;margin-bottom:10px;color:var(--accent)}
+.dk .dk-empty p {font-size:12px}
+.dk-line {gap:7px;flex-wrap:wrap;margin:8px 0}
+.dk-list .dk-line {margin:6px 0 9px;gap:2px}
+.dk-list .dk-project {max-width:unset;flex:1;height:28px}
+.dk .dk-job,.dk .dk-selectrow {display:flex;width:100%;text-align:left;height:auto;gap:9px;white-space:normal;padding:10px;justify-content:flex-start}
+.dk-job>span:not(.av),.dk-selectrow>span:not(.av){min-width:0;flex:1}
+.dk-job em {font-style:normal;font-size:13px;line-height:1.4;color:var(--ink);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;white-space:normal}
+.dk-job small {display:block;margin-top:2px;font-size:12px}
+.dk-job i {font-style:normal}
+.dk-sheet {position:absolute;inset:0 6px 8px;background:var(--dk-panel);z-index:4;padding:4px 12px 10px;display:flex;flex-direction:column;border-radius:12px}
+.dk-scroll,.dk-inside {padding:0 14px 12px;overflow-wrap:anywhere;user-select:text;-webkit-user-select:text}
+.dk-scroll {padding:0 18px 14px}
+.dk-scroll h3,.dk-inside h3 {margin:7px 0;font:650 15px var(--round)}
+.dk h4 {margin:14px 0 7px;font-size:13px}
+.dk-sheet-head {padding-bottom:5px;margin:0 -5px}
+.dk-inside img {max-width:100%;max-height:300px;display:block;margin:0 auto 10px}
+.dk-inside textarea,.dk-ignore {display:block;width:100%}
+.dk-inside textarea,.dk-note {height:110px;resize:vertical}
+.dk-canvas>.dk-note {width:95%;margin:4px auto}
+.dk-rule {padding:9px 0;border-bottom:1px solid var(--dk-rule)}
+.dk-rule>small {display:block;margin:4px 0}
+.dk-scroll details {margin-top:8px;border-top:1px solid var(--dk-rule);padding:8px 0}
+.dk-scroll summary {font-size:13px;font-weight:550;padding:4px 0}
+.dk-scroll p {margin:6px 0;color:var(--ink-2)}
+.dk-fields {display:grid;gap:9px;grid-template-columns:repeat(3,minmax(0,1fr));margin:10px 0}
+.dk-fields input {width:100%;margin-top:4px}
+body[data-dock] .panel.dk-panel>.body {display:block!important;overflow:hidden;padding:0}
+body[data-dock] .dk {color-scheme:dark}
+body[data-dock] .dk select option {background:var(--dk-panel)}
+.dk-toast {position:relative;display:flex;align-items:center;max-width:335px;gap:7px;background:#28252a;color:#f6f2ec;border:1px solid #ffffff28;border-radius:13px;padding:7px 11px;cursor:pointer;box-shadow:0 3px 15px #0003;font-size:12px}
+.dk-toast.dk-bad {color:#ffaaa5;border-color:#ffaaa566}
+.dk-toast-text {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+.dk-toast-close {flex:none;width:22px;height:22px;margin-right:-5px;border-radius:50%;font:16px/22px system-ui;color:inherit}
+.dk-toast-close:hover,.dk-toast-close:focus-visible {background:#ffffff1f}
+.dk-toast[hidden],.island.open .dk-toast {display:none!important}
+body[data-dock]:not([data-dock=top]) .dk-toast {max-width:216px;line-height:1.6}
+body[data-dock]:not([data-dock=top]) .dk-toast-text {white-space:normal}
+@container (max-width:610px) {
+  .dk-head {flex-wrap:wrap;gap:5px}
+  .dk-person {min-width:165px}
+  .dk-head .av {max-width:30px;max-height:30px}
+  .dk .dk-modes button,.dk-tools button{padding:0 5px}
+  .dk .dk-q,.dk .dk-project {width:82px}
+  .dk-tools {flex-wrap:wrap}
+  .dk .dk-stat {order:9;flex-basis:100%;text-align:left}
+  .dk .dk-list {display:none}
+  .dk-main .dk-head {padding:10px 14px 6px}
+  .dk-main .dk-tools {padding:0 14px 8px}
+  .dk-main .dk-log {padding:10px 14px 16px}
+  .dk-main .dk-bottom {width:calc(100% - 20px);margin-bottom:10px}
+  .dk .dk-log {font-size:13px}
+  .dk .dk-bar {margin-left:0;gap:2px}
+  .dk .dk-bar button {padding:0 6px}
+  .dk-bottom {gap:6px}
+  .dk-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container (max-width:400px){
+  .dk .dk-person {min-width:calc(100% - 39px)}
+  .dk .dk-modes {order:4}
+  .dk .dk-head {padding-top:6px}
+  .dk .dk-tools {margin-bottom:5px}
+  .dk .dk-project,.dk .dk-q {width:78px}
+  .dk .dk-bar button {font-size:11.5px;padding:0 4px}
+}
+/* 主窗口：左列表、右记录，铺满整页 */
+body:not([data-dock]) .dk-whole {display:flex;flex-direction:column;height:100%;min-height:0}
+body:not([data-dock]) .dk-whole.ac-whole {height:calc(100dvh - 62px);min-height:460px}
+@media(max-width:720px){body:not([data-dock]) .dk-whole.ac-whole{height:calc(100dvh - 104px)}}
+.dk-main .dk-list {width:clamp(250px,25%,320px);padding:14px 0 0;background:var(--surface-2)}
+.dk-main .dk-lhead {display:flex;align-items:center;gap:4px;padding:0 10px 8px 16px}
+.dk-main .dk-lhead h1 {margin:0;flex:1;font:700 20px/1.3 var(--round)}
+.dk-main .dk-list>.dk-project {flex:none;width:auto;max-width:none;height:30px;margin:0 10px 6px;font-size:12.5px}
+.dk-main .dk-joblist {padding:0 8px 12px}
+.dk-main .dk-joblist h4 {position:sticky;top:0;z-index:1;display:flex;gap:6px;margin:0;padding:10px 8px 4px;font-size:12px;font-weight:600;color:var(--ink-2);background:var(--surface-2)}
+.dk-main .dk-joblist h4 span {font-weight:500;color:var(--ink-3)}
+.dk-main .dk-job {padding:8px;align-items:flex-start}
+.dk-main .dk-job.on {background:var(--accent-soft)}
+.dk-main .dk-head {padding:14px 20px 8px}
+.dk-main .dk-head b {font:650 15px/1.4 var(--round)}
+.dk-main .dk-head small {font-size:12px}
+.dk-main .dk-modes button,.dk-main .dk-tools button {height:26px;font-size:12px}
+.dk-main .dk-modes .on {background:var(--surface);box-shadow:var(--shadow-1)}
+.dk-main .dk-tools {margin:0;padding:0 16px 10px 20px;border-bottom:1px solid var(--dk-rule)}
+.dk-main .dk-tools .dk-q {width:180px;height:28px;font-size:12.5px}
+.dk-main .dk-tools .dk-stat {font-size:12px}
+.dk-main .dk-log {margin:0;padding:12px max(20px,calc((100% - 860px)/2)) 20px;border-radius:0;background:none}
+.dk-main .dk-brief {background:var(--surface-2)}
+.dk-main .dk-bottom {width:min(860px,calc(100% - 32px));margin:4px auto 14px;padding:4px 6px 6px;gap:2px;border:1px solid var(--dk-rule);border-radius:12px}
+.dk-main .dk-bottom:empty {display:none}
+.dk-main .dk-bottom:focus-within {border-color:var(--accent)}
+.dk-main .dk-input {flex:1 0 100%;height:38px;min-height:38px;max-height:160px;padding:9px 8px 5px;background:none;border:0}
+.dk-main .dk-bar {width:100%;margin:0;gap:2px}
+.dk-main .dk-bar button {height:28px;padding:0 9px;font-size:12.5px}
+.dk-main .dk-bar .dk-primary {order:9;margin-left:auto;padding:0 14px;background:var(--accent-fill);color:#fff}
+.dk-main .dk-bar .dk-primary:hover {background:color-mix(in srgb,var(--accent-fill) 88%,#000);color:#fff}
+.dk-main .dk-msg {bottom:110px}
+.dk-main .dk-alerts:not(:empty) {padding:8px 12px;border-bottom:1px solid var(--dk-rule)}
+.dk-main .dk-banner {margin:0;background:var(--accent-soft)}
+.dk-main .dk-sheet {inset:0;z-index:20;border-radius:0;padding:min(9vh,72px) max(16px,calc((100% - 720px)/2)) 24px;background:rgba(28,22,16,.42)}
+.dk-main .dk-sheet-head {flex:none;margin:0;padding:12px 14px 4px;background:var(--surface);border-radius:14px 14px 0 0}
+.dk-main .dk-inside {flex:0 1 auto;min-height:0;overflow:auto;padding:4px 24px 22px;background:var(--surface);border-radius:0 0 14px 14px;box-shadow:0 18px 50px rgba(28,22,16,.22)}
+.dk-main .dk-inside h3 {margin:0 0 14px;font-size:18px}
+.dk-main .dk-inside .dk-line>select {flex:1;height:36px}
+.dk-main .dk-inside .dk-task {width:100%;min-height:170px;margin-top:10px;padding:12px 14px;font-size:14px;line-height:1.65}
+.dk-main .dk-inside .dk-fields input {height:36px;margin:0}
+.dk-main .dk-inside .dk-primary {height:34px;padding:0 20px;background:var(--accent-fill);color:#fff}
+.dk-main .dk-inside .dk-line:has(>.dk-primary) {justify-content:flex-end}
+/* 记忆页 */
+.dk-pending>:last-child {border-bottom:0}
+.dk-note-row {display:flex;align-items:flex-start;gap:12px}
+.dk-note-row>:first-child {flex:1;min-width:0}
+.dk-note-row>:first-child p {margin:0 0 3px;color:var(--ink)}
+.dk-note-row>:last-child {flex:none;display:flex;gap:2px}
+.dk-clamp {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.dk-main .dk-memory {padding:20px max(24px,calc((100% - 1232px)/2)) 40px}
+.dk-main .dk-mhead {margin:0 0 12px}
+.dk-main .dk-mhead h3 {margin:0;font-size:20px;line-height:1.3}
+.dk-main .dk-mhead select,.dk-main .dk-mhead button,.dk-main .dk-search input,.dk-main .dk-search button {height:32px}
+.dk-main .dk-cols {display:grid;grid-template-columns:minmax(0,1.7fr) minmax(280px,1fr);gap:32px;align-items:start;margin-top:12px}
+.dk-main .dk-cols>*>:first-child {margin-top:0;border-top:0;padding-top:0}
+.dk-main .dk-memory :is(h4,summary) {margin-top:0;font:650 15px/1.5 var(--round);color:var(--ink)}
+.dk-main .dk-roleform>* {flex:1 1 110px}
+@container (max-width:760px){
+  .dk-main .dk-cols {grid-template-columns:minmax(0,1fr);gap:8px}
+  .dk-main .dk-memory {padding:14px 14px 28px}
+}
+
+.rail .nav[hidden] {display:none!important}
+body.dk-notify .island:not(.open) .row {display:flex;align-items:center;gap:7px;width:max-content}
+body.dk-notify:not([data-dock=top]) .island:not(.open) .row {flex-direction:column}
+.island.open .panel.dk-panel{max-height:none}
+body[data-dock] #desk-root {height:100%;min-width:0;width:100%}
+
+.dk-toast.dk-bad .dk-toast-text {white-space:normal;overflow-wrap:anywhere;text-align:left;font-weight:500;line-height:1.55}
+.dk-toast.dk-urgent {position:fixed;z-index:200;top:40px;left:50%;transform:translateX(-50%);width:min(400px,90vw);text-align:left;line-height:1.45}
+.dk-banner.dk-bad span {white-space:normal;line-height:1.45;max-height:4.4em;overflow-y:auto}
+
+.dk .dk-banner button.dk-expand-alert {display:block;overflow:hidden;text-overflow:ellipsis;min-width:0;text-align:left;flex:1;color:inherit;height:auto;font-size:12px;padding:3px 0}
+.dk .dk-banner.dk-bad button.dk-expand-alert {white-space:normal;line-height:1.45;max-height:4.8em;overflow-y:auto}
+.dk-alert-text {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7}
+:root[data-theme=dark] .dk-main {--dk-danger:#ff9d92}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]) .dk-main {--dk-danger:#ff9d92}}
+
+/* 悬浮窗工作台：左边挑工单，右边看记录和验收 */
+body[data-dock] .dk {--dk-panel:#201f23;border-top:1px solid var(--dk-rule)}
+body[data-dock] .dk-list {width:232px;padding:8px 0 0;background:#232226}
+body[data-dock] .dk-lhead {flex:none;display:flex;align-items:center;gap:2px;padding:0 8px 6px}
+body[data-dock] .dk-lhead .dk-project {flex:1;width:auto;min-width:0;text-overflow:ellipsis;max-width:none;background:transparent;padding:0 4px}
+body[data-dock] .dk-lhead button {height:25px;font-size:12px}
+body[data-dock] .dk-joblist {padding:0 6px 10px}
+body[data-dock] .dk-joblist h4 {position:sticky;top:0;z-index:1;display:flex;gap:6px;margin:0;padding:7px 8px 4px;font:600 11.5px/1.4 var(--font);color:var(--ink-2);background:#232226}
+body[data-dock] .dk-joblist h4 span {font-weight:500;color:var(--dk-time)}
+body[data-dock] .dk-job {position:relative;align-items:center;padding:6px 8px}
+body[data-dock] .dk-job em {font-size:12.5px;-webkit-line-clamp:1}
+body[data-dock] .dk-job small {margin-top:1px;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body[data-dock] .dk-job.on {background:color-mix(in srgb,var(--accent) 17%,transparent)}
+body[data-dock] .dk-job.dk-new::after {content:"";flex:none;width:7px;height:7px;border-radius:50%;background:var(--accent)}
+body[data-dock] .dk-view {position:relative}
+body[data-dock] .dk-head {position:relative;padding:9px 12px 9px 14px;border-bottom:1px solid var(--dk-rule)}
+body[data-dock] .dk-head::after {content:"";position:absolute;left:0;bottom:-1px;height:2px;width:var(--done,0);background:var(--dk-mark);transition:width .4s}
+body[data-dock] .dk-head b {font-size:14px;line-height:1.35}
+body[data-dock] .dk-head small {margin-top:1px;font-size:12px}
+body[data-dock] .dk-head small i {font-style:normal}
+body[data-dock] .dk-head .dk-stat {display:inline;font-size:12px;margin:0}
+body[data-dock] .dk-head>button {width:28px;height:28px;padding:0}
+body[data-dock] .dk-head>button .i {width:15px;height:15px}
+body[data-dock] .dk-tools {margin:0;padding:6px 12px 6px 14px;border-bottom:1px solid var(--dk-rule)}
+body[data-dock] .dk-tools .dk-q {flex:1;width:auto;max-width:240px}
+body[data-dock] .dk-gap {flex:1}
+body[data-dock] .dk-log {margin:0;padding:6px 16px 14px;border-radius:0;background:none}
+body[data-dock] .dk-latest {position:absolute;z-index:2;right:16px;bottom:66px;height:26px;padding:0 11px;border-radius:13px;background:#3a393e;color:var(--ink);font-size:12px;box-shadow:0 2px 10px #0005}
+body[data-dock] .dk-bottom {gap:8px;padding:8px 12px 10px;border-top:1px solid var(--dk-rule)}
+body[data-dock] .dk-bottom .dk-primary,body[data-dock] .dk-inside .dk-primary {height:28px;padding:0 14px;margin-right:4px;background:var(--accent);color:#2b1509}
+body[data-dock] .dk-bottom .dk-primary:hover,body[data-dock] .dk-inside .dk-primary:hover {background:color-mix(in srgb,var(--accent) 86%,#fff)}
+body[data-dock] .dk-banner {margin:0;padding:3px 8px 3px 14px;border-radius:0;border-bottom:1px solid var(--dk-rule);background:none}
+body[data-dock] .dk-banner button {height:24px}
+body[data-dock] .dk-sheet {inset:0;border-radius:0}
+
+/* 连着的工具步骤：一行说清，点开看细节 */
+.dk .dk-run {display:flex;width:100%;height:auto;min-height:28px;margin:4px 0;padding:4px 9px 4px 8px;gap:8px;justify-content:flex-start;text-align:left;white-space:nowrap;border-radius:8px;font:12.5px/1.5 var(--font);color:var(--ink-2);background:none;transition:background .15s,color .15s}
+.dk .dk-run::before {content:"›";flex:none;width:8px;font:16px/1 monospace;color:var(--dk-time);transition:transform .2s cubic-bezier(.32,.72,0,1)}
+.dk .dk-run[aria-expanded=true]::before {transform:rotate(90deg)}
+.dk .dk-run:hover,.dk .dk-run[aria-expanded=true] {background:var(--dk-control);color:var(--ink)}
+.dk-run-t {flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dk-run code {background:none;padding:0;font-size:11.5px;color:var(--dk-code);white-space:nowrap}
+.dk-run small {margin-left:auto;padding-left:8px;flex:none;font-variant-numeric:tabular-nums}
+.dk-run-bad {flex:none;color:var(--dk-danger)}
+.dk-run-t i {display:inline-block;width:7px;height:7px;margin-right:7px;border-radius:50%;background:var(--dk-mark);animation:dk-beat 1.4s ease-in-out infinite}
+@keyframes dk-beat {50%{opacity:.3}}
+.dk-log>.dk-in {margin-left:12px;padding-left:9px;border-left:1px solid var(--dk-rule)}
+@media (prefers-reduced-motion:reduce) {.dk-run-t i {animation:none}}
+
+/* 管工单的几个开关：在标题右边 */
+.dk-ctl {display:flex;flex:none;gap:2px}
+.dk .dk-ctl button {width:28px;height:28px;padding:0}
+.dk .dk-ctl .i {width:16px;height:16px}
+.dk .dk-ctl .dk-sure {width:auto;padding:0 10px;font-size:12px;font-weight:600;color:#fff;background:#d8493c}
+.dk .dk-ctl [data-dk=take].dk-sure {color:var(--ink);background:var(--dk-rule)}
+
+/* 跟队员说话的地方：他坐在输入框左边，听你说 */
+.dk .dk-bottom,body[data-dock] .dk .dk-bottom {display:block;padding:8px 12px 12px;border:0}
+.dk.dk-main .dk-bottom {width:min(860px,calc(100% - 32px));margin:4px auto 16px;padding:0;border:0;border-radius:0}
+.dk-card {position:relative;display:grid;grid-template-columns:62px minmax(0,1fr);padding:0 8px 8px 0;border-radius:18px;background:var(--dk-control);box-shadow:inset 0 0 0 1px var(--dk-rule);transition:box-shadow .2s,background .2s;cursor:text}
+.dk-card:hover {background:color-mix(in srgb,var(--dk-control) 80%,var(--dk-rule))}
+.dk-card::before {content:"";position:absolute;inset:-1px;border-radius:19px;padding:1.5px;background:linear-gradient(100deg,#7fa8ff,#b98bff 26%,#f29be0 48%,#ff8f8c 70%,#ffbd7a);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);opacity:0;transition:opacity .25s;pointer-events:none}
+.dk-card:focus-within::before {opacity:1}
+.dk-card:focus-within {box-shadow:0 0 0 4px color-mix(in srgb,#b98bff 14%,transparent)}
+.dk-who {grid-row:1/3;align-self:end;justify-self:center;--w:50px;height:60px;margin:0 0 -8px 6px;overflow:hidden;border-radius:0 0 0 14px}
+.dk .dk-bottom .dk-card .dk-input {grid-column:2;width:100%;height:42px;min-height:42px;max-height:118px;padding:12px 6px 6px 4px;border:0;border-radius:0;background:none;resize:none;font:14px/1.6 var(--font);color:var(--ink)}
+.dk-card .dk-input::placeholder {color:var(--ink-3)}
+.dk .dk-card .dk-bar,.dk .dk-plain .dk-bar {display:flex;flex-wrap:nowrap;grid-column:2;width:auto;min-width:0;margin:0;gap:2px}
+.dk .dk-bottom .dk-bar button {height:28px;padding:0 8px;margin:0;gap:4px;border-radius:14px;font-size:12px;order:0}
+.dk .dk-bottom .dk-bar button .i {width:14px;height:14px}
+.dk-card .dk-bar>button:first-child {margin-left:-6px!important}
+.dk-hint2 {flex:1;min-width:0;padding:0 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;font-size:11.5px;color:var(--ink-3);opacity:0;transition:opacity .2s}
+.dk-card.has .dk-hint2 {opacity:1}
+.dk .dk-card:not(.has) .dk-typed,.dk .dk-card.has .dk-blank {display:none}
+.dk .dk-bottom .dk-bar .dk-send,.dk .dk-bottom .dk-bar .dk-primary {width:auto;padding:0 14px;margin-left:4px;font-weight:640;font-size:12.5px;color:#fff;background:var(--dk-go);transition:background .2s,transform .2s cubic-bezier(.32,.72,0,1),opacity .2s}
+.dk {--dk-go:#e2703f}
+.dk-main {--dk-go:var(--accent-fill)}
+.dk .dk-bottom .dk-bar .dk-send:not(.dk-label) {width:30px;height:30px;padding:0;border-radius:50%}
+.dk .dk-bottom .dk-bar .dk-send:not(.dk-label) .i {width:16px;height:16px}
+.dk .dk-bottom .dk-bar :is(.dk-send,.dk-primary):hover {background:color-mix(in srgb,var(--dk-go) 88%,#fff)}
+.dk .dk-bottom .dk-bar .dk-send:active {transform:scale(.93)}
+.dk .dk-bottom .dk-bar .dk-send:disabled {opacity:1;color:var(--ink-3);background:var(--dk-rule)}
+.dk .dk-plain .dk-bar {padding:2px 2px 0;gap:6px}
+.dk .dk-plain small {font-size:12.5px;color:var(--ink-2)}
+.dk .dk-gap {flex:1}
+.dk .dk-msg,.dk.dk-main .dk-msg {bottom:104px}
+body[data-dock] .dk .dk-latest {bottom:102px}
+@container (max-width:460px) {.dk-hint2 {visibility:hidden} .dk-card {grid-template-columns:54px minmax(0,1fr)} .dk-who {--w:44px;height:53px} .dk .dk-bottom .dk-bar button:is([data-dk=files],[data-dk=remember],[data-dk=transfer]) {font-size:0;gap:0;width:28px;padding:0}}
+
+.dk-run-t > span + span::before { content: " · "; opacity: .6; }
