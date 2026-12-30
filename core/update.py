@@ -9,7 +9,7 @@ import urllib.request
 
 from config import HOME, load_config, load_json, save_json
 
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 DEFAULT_REPO = "baitongren166-hub/agentbus"  # 开源后填成正式仓库，比如 "someone/agentbus"
 CACHE = HOME / "update.json"
 EVERY = 6 * 3600
@@ -27,7 +27,7 @@ def check(fresh=False):
     """返回 {repo, current, latest, available, url, notes, published, assets, error, checked}。"""
     r = repo()
     cur = load_json(CACHE, {})
-    if not fresh and cur.get("repo") == r and time.time() - cur.get("checked", 0) < EVERY:
+    if not fresh and cur.get("current") == VERSION and cur.get("repo") == r and time.time() - cur.get("checked", 0) < EVERY:
         return {**cur, "current": VERSION, "available": _ver(cur.get("latest")) > _ver(VERSION)}
     out = {"repo": r, "current": VERSION, "checked": time.time()}
     if not r or "/" not in r:

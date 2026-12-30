@@ -260,3 +260,11 @@ body[data-material] select:not(.lg-f select) { appearance: none; -webkit-appeara
 @media (max-width: 620px) { .fa .fa-e button { padding: 0 6px; font-size: 12px; } }
 .bp .dd-it { width: 100%; box-sizing: border-box; } .bp .dd-list { margin-right: 0; padding-right: 6px; }
 .bp .dd-list { grid-template-columns: minmax(0, 1fr); } .bp .dd-it { min-width: 0; }
+
+/* Keep update progress and actions readable at narrow window widths. */
+[data-upgrade] { align-items:center; flex-wrap:wrap; gap:8px; max-width:60%; text-align:right; }
+#upd-res [data-upgrade] { max-width:100%; }
+@media (max-width:680px) {
+  [data-g="about"] .row:has([data-upgrade]) { flex-wrap:wrap; }
+  [data-upgrade] { max-width:100%; margin-left:auto; }
+}

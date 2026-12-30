@@ -1134,7 +1134,68 @@
       $("#sheet-bg").onclick = ev => { if (ev.target.id === "sheet-bg" || ev.target.closest("[data-jc-x]")) $("#layer").innerHTML = ""; };
     } else toast(r.already ? `${r.name} 早就接好了` : `${r.name} 接好了，下次开新对话就会问你`, "check");
   });
+  // Updates are run by the native main window. Polling also reconnects after closing and reopening it.
+  const updText = (zh,en) => window.I18N?.lang === "en" ? en : zh;
+  const nativeUpdates = () => !!(S?.settings?.in_app_update && window.__TAURI__?.core?.invoke);
+  let upd = {phase:"idle"}, updTimer, updStarting = false;
+  function updateActions(info) {
+    const manual = '<button class="btn sm" data-updgo="'+esc(info.url || "")+'">'+updText("去下载","Download")+'</button>';
+    if (!nativeUpdates()) return manual;
+    return `<div class="row-end" data-upgrade="${esc(info.latest)}" data-notr>${updateControls(info.latest, manual)}</div>`;
+  }
+  function updateControls(version, manual) {
+    const t=updText, mb=n=>(n/1048576).toFixed(1);
+    const text = {
+      checking:t("正在检查更新…","Checking for updates…"),
+      downloading:t("正在下载","Downloading")+" "+mb(upd.bytes||0)+(upd.total?" / "+mb(upd.total):"")+" MB",
+      verifying:t("正在验证签名…","Verifying signature…"),
+      preparing:t("正在确认工单状态…","Checking jobs…"),
+      waiting:t("工单结束后自动安装","Waiting for all jobs to finish"),
+      installing:t("正在安装，完成后自动重启…","Installing and restarting…"),
+      signature:t("签名校验未通过，已停止更新","Invalid signature. Update stopped."),
+      service:t("未能确认服务状态，已停止更新","Could not confirm service status."),
+      stale:t("版本已变化，请重新检查","Release changed. Check again."),
+      manifest:t("未获取到更新清单","Update manifest unavailable."),
+      network:t("下载失败，请检查网络","Download failed. Check your connection."),
+      install:t("安装未完成，请检查权限或手动下载","Check permissions or download manually."),
+      manual:t("当前安装方式需要手动更新","Manual update required.")
+    }[upd.phase];
+    const msg=text?`<span class="small muted" role="status">${esc(text)}</span>`:"";
+    if (upd.busy || updStarting) return msg+(upd.phase==="waiting"?`<button class="btn sm" data-upgrade-cancel>${t("稍后再说","Later")}</button>`:"");
+    const start=`<button class="btn sm primary" data-upgrade-start="${esc(version)}">${text?t("重试","Retry"):t("立即更新","Update now")}</button>`;
+    return msg+(upd.phase==="manual"?"":start)+(text?manual:"");
+  }
+  function showUpgrade() {
+    for (const box of $$("[data-upgrade]")) {
+      const url="https://github.com/baitongren166-hub/agentbus/releases/tag/v"+encodeURIComponent(box.dataset.upgrade);
+      const manual='<button class="btn sm" data-updgo="'+esc(url)+'">'+updText("去下载","Download")+'</button>';
+      const next=updateControls(box.dataset.upgrade,manual);
+      if (box.innerHTML!==next) box.innerHTML=next;
+    }
+  }
+  async function pollUpgrade() {
+    clearTimeout(updTimer);
+    try { upd=await window.__TAURI__.core.invoke("upgrade_status"); }
+    catch { upd={phase:"manual"}; }
+    showUpgrade();
+    if (upd.busy || updStarting) updTimer=setTimeout(pollUpgrade,500);
+  }
+  if (window.__TAURI__?.core?.invoke) pollUpgrade();
   document.addEventListener("click", async e => { // 更新
+    const button=e.target.closest("[data-upgrade-start]");
+    if (button && nativeUpdates()) {
+      if (upd.busy || updStarting) return;
+      updStarting=true; upd={phase:"checking",busy:true}; showUpgrade();
+      updTimer=setTimeout(pollUpgrade,250);
+      try { await window.__TAURI__.core.invoke("upgrade_start",{version:button.dataset.upgradeStart}); }
+      catch { upd={phase:"manual"}; }
+      finally { updStarting=false; await pollUpgrade(); }
+      return;
+    }
+    if (e.target.closest("[data-upgrade-cancel]") && nativeUpdates()) {
+      await window.__TAURI__.core.invoke("upgrade_cancel");
+      return;
+    }
     const go = e.target.closest("[data-updgo]"); if (go && go.dataset.updgo) return api("/api/open-url", { url: go.dataset.updgo });
     if (e.target.closest("[data-updhide]")) { ui.updHide = true; painted.updb = null; return paint(); }
     if (!e.target.closest("[data-updcheck]")) return;
@@ -1142,7 +1203,7 @@
     box.hidden = false;
     box.innerHTML = r.error ? `<span class="small muted">${esc(r.error)}</span>` : r.available
       ? `<div class="lbl"><b>有新版本 ${esc(r.latest)}（现在 ${esc(r.current)}）</b><span style="white-space:pre-wrap">${esc(r.notes || "")}</span></div>
-         <div class="row-end"><span class="small muted">源码装的：<span class="code-inline">cd ~/agentbus && git pull</span></span><button class="btn primary sm" data-updgo="${esc(r.url || "")}">去下载</button></div>`
+         <div class="row-end">${updateActions(r)}</div>`
       : `<span class="small muted">已经是最新版（${esc(r.current)}）</span>`;
   });
   document.addEventListener("change", async e => {
@@ -1729,9 +1790,9 @@
         <div class="row"><div class="lbl"><b>语言</b><span>默认跟随系统：中文系统显示中文，其他显示英文</span></div><div>${segm("lang", st.lang || "system", [["system", "跟随系统"], ["en", "English"], ["zh", "<span data-notr>中文</span>"]])}</div></div>
       </div></div>
       <div class="group" data-g="about"><h2>关于</h2><div class="card">
-        ${S.update?.available ? `<div class="row"><div class="lbl"><b>有新版本 ${esc(S.update.latest)}</b><span>${esc(String(S.update.notes || S.update.name || "").split("\n").filter(Boolean)[0] || "")}</span></div><button class="btn sm primary" data-updgo="${esc(S.update.url || "")}">去下载</button></div>` : ""}
+        ${S.update?.available ? `<div class="row"><div class="lbl"><b>有新版本 ${esc(S.update.latest)}</b><span>${esc(String(S.update.notes || S.update.name || "").split("\n").filter(Boolean)[0] || "")}</span></div>${updateActions(S.update)}</div>` : ""}
         <div class="row"><div class="lbl"><b>agentbus ${esc(st.version || "")}</b><span>本地服务 <span class="code-inline">http://127.0.0.1:8790</span> · 数据在 <span class="code-inline">~/.agentbus</span></span></div></div>
-        <div class="row"><div class="lbl"><b>检查更新</b><span>从 GitHub 的发布页（Releases）看有没有新版本，每 6 小时自动查一次；有新版本时设置图标上会亮一个点</span></div><button class="btn sm" data-updcheck>现在检查</button></div>
+        <div class="row"><div class="lbl"><b>检查更新</b><span data-notr>${nativeUpdates()?updText("每 6 小时检查一次。点立即更新后，等工单结束再安装并重启。","Checks every 6 hours. Updates wait for jobs to finish, then install and restart."):updText("每 6 小时自动检查一次，有新版本时设置图标上会亮一个点。","Checks every 6 hours. A dot on Settings indicates an update.")}</span></div><button class="btn sm" data-updcheck>现在检查</button></div>
         <div class="row"><div class="lbl"><b>GitHub 仓库</b><span>owner/name，比如 someone/agentbus</span></div><input class="inp sm" style="width:220px" data-updrepo value="${esc(st.update_repo || "")}" placeholder="owner/name"></div>
         <div class="row col" id="upd-res" hidden></div>
         <div class="row"><div class="lbl"><b>新手引导</b><span>一步步看每个地方是干什么的</span></div><button class="btn sm" data-tour>重新看一遍</button></div>

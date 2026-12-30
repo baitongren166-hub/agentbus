@@ -1,0 +1,16 @@
+{
+  "identifier": "upgrade",
+  "windows": [
+    "main"
+  ],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:8790/*"
+    ]
+  },
+  "permissions": [
+    "allow-upgrade-status",
+    "allow-upgrade-start",
+    "allow-upgrade-cancel"
+  ]
+}

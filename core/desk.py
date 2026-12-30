@@ -168,6 +168,23 @@ def undo_follow(key):
         c.execute("DELETE FROM follows WHERE parent=? AND child IS NULL",(key,))
 
 
+def reserve_upgrade():
+    """Check and fence dispatch inside the same write transaction as register()."""
+    import pf
+    with db(True) as c:
+        if c.execute("SELECT 1 FROM work WHERE end IS NULL LIMIT 1").fetchone():
+            return False
+        if c.execute("SELECT 1 FROM queue LIMIT 1").fetchone():
+            return False
+        for path in (config.HOME/"running").glob("*.json"):
+            rec = config.load_json(path, {})
+            if not rec.get("pid") or pf.pid_alive(rec["pid"]):
+                return False
+        # Other CLI processes can outlive this service. Expire even if the installer crashes.
+        config.save_json(config.HOME/"upgrade-lock.json", {"until":time.time()+300})
+        return True
+
+
 def register(rec,root,task,*,connection=None,parent="",units=0,group="",expected=0,pace=900,device="",model="",now=None):
     t=now or time.time()
     n,unit=unit_hint(task,units)
@@ -178,6 +195,8 @@ def register(rec,root,task,*,connection=None,parent="",units=0,group="",expected
     selector=(rec["project"],rec.get("batch") or "",rec["frm"],rec.get("conv") or "",label)
     key=rec["id"]
     with (db(True) if connection is None else contextlib.nullcontext(connection)) as c:
+        if config.load_json(config.HOME/"upgrade-lock.json", {}).get("until",0) > time.time():
+            raise ValueError("正在安装更新，请在应用重启后重新派活")
         if connection is None and os.getenv("AGENTBUS_QUEUE_TOKEN"):
             from dispatch_queue import claim
             return claim(c,key,rec,selector)

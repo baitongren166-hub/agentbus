@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, name: mac-apple-silicon }   # M 系列芯片
+          - { os: macos-15, name: mac-apple-silicon }   # M 系列芯片
           - { os: macos-15-intel, name: mac-intel }
           - { os: windows-latest, name: windows }
           - { os: ubuntu-22.04, name: linux }               # .deb + .AppImage

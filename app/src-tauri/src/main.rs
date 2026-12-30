@@ -4,6 +4,7 @@
 // 界面和数据都在本地服务（core/service.py，127.0.0.1:8790）里，Claude 右侧浏览器打开同一个地址。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod upgrade;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -838,7 +839,8 @@ fn working_count(body: &str) -> usize {
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![hud_resize, hud_front, hud_visible, open_main, hud_pos, hud_place, hud_snap, hud_through, hud_beat, hud_material, hud_glass, main_material])
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![hud_resize, hud_front, hud_visible, open_main, hud_pos, hud_place, hud_snap, hud_through, hud_beat, hud_material, hud_glass, main_material, upgrade::upgrade_status, upgrade::upgrade_start, upgrade::upgrade_cancel])
         .setup(|app| {
             // 只在菜单栏和悬浮窗里出现，不占 Dock
             #[cfg(target_os = "macos")]
@@ -912,12 +914,12 @@ fn main() {
                             }
                         }
                     }
-                    "restart" => {
+                    "restart" if !upgrade::installing() => {
                         let _ = http_get("/api/shutdown"); // 让服务自己退出（各平台都一样）
                         std::thread::sleep(Duration::from_millis(800));
                         ensure_service(app);
                     }
-                    "quit" => app.exit(0),
+                    "quit" if !upgrade::installing() => app.exit(0),
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, e| {
@@ -968,7 +970,7 @@ fn main() {
                         None if service_listening() => {} // 连得上、只是这次没回应：服务在忙，不动它
                         None => {
                             down += 1;
-                            if down >= 2 {
+                            if down >= 2 && !upgrade::installing() {
                                 if !was_down {
                                     applog("本地服务连不上");
                                 }

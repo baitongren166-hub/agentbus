@@ -1058,6 +1058,7 @@ def settings(cfg=None):
     import update as _u
     out["update_repo"] = st.get("update_repo") or _u.DEFAULT_REPO
     out["version"] = _u.VERSION
+    out["in_app_update"] = bool(getattr(sys, "frozen", False)) and out["update_repo"] == _u.DEFAULT_REPO and not os.getenv("AGENTBUS_STANDALONE")
     for k in ("theme", "login", "install_dir", "tour_done", "setup_done", "auto_join", "lang"):
         if k in st:
             out[k] = st[k]
@@ -1734,7 +1735,7 @@ class Handler(SimpleHTTPRequestHandler):
         return self._guard(self._do_get)
 
     # 读主人凭证 / 改东西的 GET 也要确认是本机同一个用户发的
-    _PEER_GET = ("/api/desk","/api/wallet", "/api/connectors", "/api/chat/file", "/api/shutdown", "/api/hudlog", "/api/brain", "/api/setup", "/api/feishu")
+    _PEER_GET = ("/api/desk","/api/wallet", "/api/connectors", "/api/chat/file", "/api/shutdown", "/api/upgrade/", "/api/hudlog", "/api/brain", "/api/setup", "/api/feishu")
 
     def _peer_ok(self):
         """连接对面必须是同一个系统用户的程序（挡住同一台电脑上的其他用户）。查不了的平台照常放行。"""
@@ -1914,6 +1915,17 @@ class Handler(SimpleHTTPRequestHandler):
             except OSError:
                 pass
             return self._json({"ok": True})
+        if u.path == "/api/upgrade/prepare":
+            import update, desk
+            if (not getattr(sys, "frozen", False) or update.repo() != update.DEFAULT_REPO
+                    or q.get("current") != update.VERSION or self.headers.get("Origin")
+                    or self.headers.get("Sec-Fetch-Site")):
+                return self._deny()
+            if not desk.reserve_upgrade():
+                return self._json({"upgrade": "busy"})
+            self._json({"upgrade": "ready"})
+            threading.Thread(target=lambda: (time.sleep(0.3), _server and _server.shutdown()), daemon=True).start()
+            return
         if u.path == "/api/shutdown":  # 应用菜单“重启本地服务”用（只听本机）
             self._json({"ok": True})
             threading.Thread(target=lambda: (time.sleep(0.3), _server and _server.shutdown()), daemon=True).start()
@@ -2482,6 +2494,7 @@ def serve(port=8790):
     threading.Thread(target=detect_loop, daemon=True).start()
     ThreadingHTTPServer.daemon_threads = True
     _server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    (HOME / "upgrade-lock.json").unlink(missing_ok=True)
     # Only the server that successfully acquired the port may sample this user's desktop.
     try:
         desk_api.desk.hold()

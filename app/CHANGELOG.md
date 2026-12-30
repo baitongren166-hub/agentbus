@@ -6,6 +6,25 @@
 
 ## [未发布]
 
+## [0.7.1] - 2026-12-30
+
+这次请手动安装 0.7.1。以后有新版本时，在「设置 → 关于」点「立即更新」就能升级。
+
+- 桌面版自动选择适合这台电脑的更新包，显示下载进度，核对签名和版本号。
+- 有工单正在执行或排队时，会等它们结束再安装。等待期间可以选「稍后再说」。
+- 安装完成后自动重启。Linux 的 deb 版可能需要输入管理员密码。
+- 首次安装或从旧版升级，请选 Mac 的 dmg、Windows 的 exe，或 Linux 的 deb、AppImage。Mac 的 tar.gz 和 latest.json 供应用自动更新使用。
+
+### English
+
+Install 0.7.1 manually once. For future releases, choose **Settings → About → Update now** in the desktop app.
+
+- The app downloads the matching package, shows progress and verifies the signature and version.
+- It waits for running and queued jobs before installing and restarting. Choose **Later** to postpone. Debian packages may require administrator authorization.
+- For manual installation, choose the DMG, EXE, DEB or AppImage. The app uses the tar.gz archives and latest.json for updates.
+
+[Compare v0.7.0 with v0.7.1](https://github.com/baitongren166-hub/agentbus/compare/v0.7.0...v0.7.1)
+
 ## [0.7.0] - 2026-12-30
 
 悬浮窗和主窗口全部重做，新增工作台、消耗、专注、共享记忆、「问一下」和飞书接入。

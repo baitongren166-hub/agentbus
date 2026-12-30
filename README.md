@@ -75,7 +75,9 @@ Download the installer for your platform from [Releases](../../releases):
 | Windows 10/11 | `.exe`, installs per user, no admin rights needed |
 | Linux | `.deb` or `.AppImage` |
 
-> The macOS build is not signed. On first launch, right-click agentbus in Finder → Open, or run
+If you use 0.7.0 or earlier, install the new version manually once. Starting with 0.7.1, choose **Settings → About → Update now** for future releases. The desktop app verifies the download and waits for jobs to finish before installing and restarting. Debian packages may require administrator authorization. The app handles `latest.json` and `.app.tar.gz` automatically.
+
+> The macOS build is not notarized by Apple. On first launch, right-click agentbus in Finder → Open, or run
 > `xattr -dr com.apple.quarantine /Applications/agentbus.app`
 
 Liquid glass and clear need macOS 26. Earlier macOS versions can use frosted. Windows and Linux use an opaque background.

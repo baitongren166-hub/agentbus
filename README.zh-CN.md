@@ -75,7 +75,9 @@ agentbus 支持 Codex、Antigravity、ZCode、OpenCode、WorkBuddy，以及任�
 | Windows 10/11 | `.exe`，装在当前用户下，不需要管理员权限 |
 | Linux | `.deb` 或 `.AppImage` |
 
-> macOS 版没有签名。第一次打开时在访达里右键 agentbus → 打开，或者运行
+从 0.7.0 或更早版本升级，请先手动安装一次。自 0.7.1 起，桌面版可在 **设置 → 关于 → 立即更新** 下载并验证后续版本。应用会等工单结束再安装并重启。deb 版可能需要管理员授权。自动更新使用的 `latest.json` 和 `.app.tar.gz` 无需手动下载。
+
+> macOS 版未经 Apple 公证。第一次打开时在访达里右键 agentbus → 打开，或者运行
 > `xattr -dr com.apple.quarantine /Applications/agentbus.app`
 
 液态玻璃和清透需要 macOS 26，较早的 macOS 可以用磨砂。Windows 和 Linux 使用不透明背景。

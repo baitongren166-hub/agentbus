@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-upgrade-status"
+description = "Enables the upgrade_status command without any pre-configured scope."
+commands.allow = ["upgrade_status"]
+
+[[permission]]
+identifier = "deny-upgrade-status"
+description = "Denies the upgrade_status command without any pre-configured scope."
+commands.deny = ["upgrade_status"]
