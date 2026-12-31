@@ -6,6 +6,24 @@
 
 ## [未发布]
 
+## [0.7.2] - 2026-12-31
+
+降低悬浮窗长时间运行时的内存占用，保留工作绿圈、计时和光波效果。
+
+- 任务频繁切换时，悬浮窗会及时释放被打断的动画，重复开工时复用微光图层。
+- 秒数变化时只更新计时器的显示位置，减少重复绘制。工单没有变化时，悬浮窗只接收一个版本标记，打开工作台仍可查看完整记录。
+- 已安装 0.7.1 的用户可以在「设置 → 关于」点「立即更新」。首次安装或从更早版本升级，请选择对应平台的 DMG、EXE、DEB 或 AppImage。
+
+### English
+
+This update reduces memory use during long sessions while keeping the floating window’s activity rings, timer and wave effects.
+
+- Interrupted resize animations now release their resources promptly. The window reuses the glow layer when work resumes.
+- The timer reuses existing digits. When job details stay the same, the window receives only a revision identifier. Full records remain available in the workbench.
+- On 0.7.1, choose **Settings → About → Update now**. For a new installation or an upgrade from an earlier version, download the DMG, EXE, DEB or AppImage for your platform.
+
+[Compare v0.7.1 with v0.7.2](https://github.com/baitongren166-hub/agentbus/compare/v0.7.1...v0.7.2)
+
 ## [0.7.1] - 2026-12-30
 
 这次请手动安装 0.7.1。以后有新版本时，在「设置 → 关于」点「立即更新」就能升级。

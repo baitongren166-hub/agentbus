@@ -53,7 +53,9 @@ class UpgradeTests(unittest.TestCase):
     def test_previous_cache_does_not_hide_new_release(self):
         config.save_json(update.CACHE,dict(repo=update.DEFAULT_REPO,current="0.7.0",latest="0.7.0",checked=10**10))
         resp=MagicMock()
-        resp.__enter__.return_value.read.return_value=json.dumps({"tag_name":"v0.7.2"}).encode()
+        major,minor,patch_no=map(int,update.VERSION.split("."))
+        newer=f"v{major}.{minor}.{patch_no+1}"
+        resp.__enter__.return_value.read.return_value=json.dumps({"tag_name":newer}).encode()
         with patch("urllib.request.urlopen",return_value=resp) as get:
             self.assertTrue(update.check()["available"])
             self.assertTrue(update.check()["available"])
