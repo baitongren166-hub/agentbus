@@ -29,6 +29,45 @@ class Fixture(unittest.TestCase):
 
 
 class Groups(Fixture):
+    def test_hud_job_revision(self):
+        def get(rev=""):
+            return desk_api.request("GET","overview",{"hud":"1","rev":rev})
+        empty=get()
+        self.assertEqual(empty["jobs"],[])
+        key=self.add()
+        with patch.object(desk,"snapshot",side_effect=AssertionError("不应查询分组历史")):
+            data=get(empty["rev"])
+            self.assertEqual(get(data["rev"]),{"rev":data["rev"]})
+        self.assertEqual(set(data),{"jobs","rev"})
+        row=data["jobs"][0]
+        self.assertEqual(row["id"],key)
+        self.assertEqual(set(row),set("id agent state start end done total unit task project child review".split()))
+        with desk.db(True) as c:
+            c.execute("UPDATE work SET done=1,total=5,unit='张',reply=? WHERE id=?",("x"*65536,key))
+        progress=get(data["rev"])
+        self.assertEqual(progress["jobs"][0]["done"],1)
+        self.assertLess(len(json.dumps(progress)),1024)
+        with desk.db(True) as c:
+            c.execute("UPDATE work SET reply='changed' WHERE id=?",(key,))
+        self.assertEqual(get(progress["rev"]),{"rev":progress["rev"]})
+        desk.finish(key,"ok","已完成",now=190)
+        done=get(progress["rev"])
+        self.assertEqual(done["jobs"][0]["state"],"replied")
+        with desk.db(True) as c:
+            c.execute("UPDATE work SET review='accepted' WHERE id=?",(key,))
+        self.assertEqual(get(done["rev"])["jobs"][0]["review"],"accepted")
+        normal=desk_api.request("GET","overview",{})
+        self.assertIn("groups",normal)
+        self.assertNotIn("rev",normal)
+
+    def test_hud_pending_only(self):
+        entries=[dict(id="a",text="保留",state="pending",extra=1),dict(id="b",text="忽略",state="approved")]
+        with patch.object(config,"project",return_value=("demo",self.root,None,"b")), \
+                patch.object(knowledge,"entries",return_value=entries), \
+                patch.object(desk_api,"user_areas",side_effect=AssertionError):
+            d=desk_api.request("GET","knowledge",{"hud":"1","project":"demo"})
+        self.assertEqual(d,{"items":[dict(id="a",text="保留",state="pending")]})
+
     def test_single(self):
         k=self.add()
         self.assertEqual(desk.tick(140),[])

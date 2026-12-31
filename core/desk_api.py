@@ -331,6 +331,11 @@ def request(method,action,data):
     key=data.get("id")
     if method=="GET":
         if action=="overview":
+            if data.get("hud")=="1":
+                # 工作台仍用完整快照。悬浮条轮询不展开每组历史，有变化才传回摘要。
+                rs=desk.jobs(data.get("project",""),batch=data.get("batch",""),hud=True)
+                rev=hashlib.blake2s(json.dumps(rs,ensure_ascii=False).encode(),digest_size=16).hexdigest()
+                return dict(rev=rev) if rev==data.get("rev") else dict(rev=rev,jobs=rs)
             return state(data.get("project",""),data.get("batch",""))
         if action=="capsule":
             return attention.metrics(period="hour",compact=True)
@@ -342,6 +347,11 @@ def request(method,action,data):
             import spend
             return spend.detail(key)
         if action=="knowledge":
+            if data.get("hud")=="1":
+                name,root,_,batch=config.project(data.get("project"))
+                items=knowledge.entries(name,root,data.get("batch") or batch,review=True)
+                return dict(items=[dict(id=r["id"],text=r["text"],state="pending")
+                                   for r in items if r.get("state")=="pending"])
             return user_areas(data)
         if action=="search":
             return dict(results=operate(dict(data,action="search")))

@@ -359,13 +359,17 @@ def public(r):
     return {k:v for k,v in r.items() if k not in ("root","reply","session","run","conv","evidence","blocked")}
 
 
-def jobs(project="",limit=90,batch=""):
+def jobs(project="",limit=90,batch="",*,hud=False):
     if not file().exists():
         return []
+    # 折叠条只用标题、进度、交付和归属。不要先读出每单的长回复、交付文件和会话再丢弃。
+    fields=("w.id,w.agent,w.state,w.start,w.end,w.done,w.total,w.unit,w.task,g.project,f.child,w.review"
+            if hud else "w.*,g.owner,g.project,g.batch,g.label,g.freeze,f.child")
     with db() as c:
-        return [public(r) for r in rows(c,"""SELECT w.*,g.owner,g.project,g.batch,g.label,g.freeze,f.child FROM work w JOIN groups g ON w.g=g.g LEFT JOIN follows f ON f.parent=w.id
+        result=rows(c,f"""SELECT {fields} FROM work w JOIN groups g ON w.g=g.g LEFT JOIN follows f ON f.parent=w.id
                 WHERE (?='' OR g.project=?) AND (?='' OR g.batch=?) ORDER BY w.end IS NULL DESC,w.start DESC LIMIT ?""",
-                project,project,batch,batch,min(300,max(1,int(limit))))]
+                project,project,batch,batch,min(300,max(1,int(limit))))
+        return result if hud else [public(r) for r in result]
 
 
 def annotate(key,kind,text):

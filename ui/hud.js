@@ -85,15 +85,22 @@
     document.body.dataset.native = !T ? "web" : ok ? "yes" : "no";
     lens(400);
   }
+  // getComputedStyle 返回实时样式。同一块玻璃逐帧复用，元素移除后可以一起回收。
+  const lensStyles = new WeakMap();
+  function lensStyle(el) {
+    let cs = lensStyles.get(el);
+    if (!cs) lensStyles.set(el, cs = getComputedStyle(el));
+    return cs;
+  }
   function lensShapes() {
     const out = [];
     for (const el of document.querySelectorAll("#island, #pill, #pill .team, #pill .strip, #ask .ask, #dk-toast, #focus-dropdown, .peek-wing .fz")) {
-      const cs = getComputedStyle(el);
+      const cs = lensStyle(el);
       if (cs.getPropertyValue("--lens").trim() !== "1" || cs.visibility === "hidden") continue;
       const r = el.getBoundingClientRect();
       if (r.width < 4 || r.height < 4) continue;
       let a = 1; // 玻璃比网页内容早一帧到：淡入淡出时压低一点，不会先冒出一块空玻璃
-      for (let n = el; n && n !== document.body; n = n.parentElement) a *= Number(getComputedStyle(n).opacity);
+      for (let n = el; n && n !== document.body; n = n.parentElement) a *= Number(lensStyle(n).opacity);
       if (a < .02) continue;
       const n = v => Math.round(v * 100) / 100;
       out.push([n(r.left), n(r.top), n(r.width), n(r.height), n(Math.min(parseFloat(cs.borderTopLeftRadius) || 0, r.height / 2, r.width / 2)), n(a * a), n(parseFloat(cs.getPropertyValue("--tint")) || 0)]);
@@ -233,13 +240,14 @@
     }
     clearTimeout(shrinkT); shrinkT = null;
     winBox = t;
+    const resized = island.style.width !== t.w + "px" || island.style.height !== t.h + "px";
     // 先按新旧两个尺寸里大的撑开窗口，动画放完再收到新尺寸
     setWindow(Math.max(t.w, cur.width), Math.max(t.h, cur.height), t.w);
     clearTimeout(layout.t);
     layout.t = setTimeout(() => setWindow(t.w, t.h), 400);
     island.style.width = t.w + "px";
     island.style.height = t.h + "px";
-    lens(480);
+    lens(resized ? 480 : 0);
   }
   // 开合时新旧内容交叠淡入淡出：胶囊化开成面板，面板收回成胶囊，中间不闪空
   let easeT = null, ghost = null;
@@ -276,18 +284,18 @@
 
   // ---------- 工单摘要：胶囊写清在干哪一单、有几单新结果 ----------
   const SEEN_KEY = "ab-hud-seen-v1";
-  let jobs = [], jobsSig = "", jobsBusy = false, shownRun = "", seen = Date.now() / 1000;
+  let jobs = [], jobsRev = "", jobsBusy = false, shownRun = "", seen = Date.now() / 1000;
   try { seen = Number(localStorage.getItem(SEEN_KEY)) || seen; localStorage.setItem(SEEN_KEY, seen); } catch {}
   async function loadJobs() {
     if (jobsBusy || !S || idleHidden || S.settings.hud.enabled === false) return;
     jobsBusy = true;
-    const d = await fetch("/api/desk/overview").then(r => r.json()).catch(() => null);
+    const d = await fetch("/api/desk/overview?hud=1&rev=" + encodeURIComponent(jobsRev)).then(r => r.json()).catch(() => null);
     jobsBusy = false;
     if (!d || !Array.isArray(d.jobs)) return;
     jobs = d.jobs;
-    if (open && !role && !officeSel && (tab === "desk" || tab === "crew")) markSeen(); // 正开着工作台或队员页，新结果已经在眼前
-    const sig = JSON.stringify([seen, jobs.map(j => [j.id, j.state, j.done, j.total, j.review])]);
-    if (sig !== jobsSig) { jobsSig = sig; render(); }
+    jobsRev = d.rev || ""; // 兼容尚未重启的旧服务
+    if (open && !role && !officeSel && (tab === "desk" || tab === "crew")) markSeen();
+    render();
   }
   function markSeen() { seen = Date.now() / 1000; try { localStorage.setItem(SEEN_KEY, seen); } catch {} }
   // 有活在跑、面板开着：5 秒看一次；平时 20 秒（开工收工、展开面板时会马上看）
@@ -1117,7 +1125,7 @@
     if (!S || open || memo || asking() || focus() || dragging || dropdown || idleHidden || S.settings.hud.ask_pop === false || !deskToast.hidden) return;
     if (Date.now() - (Number(localStorage.getItem(MEMO + "-at")) || 0) < 30 * 60000) return; // 半小时最多问一次
     const project = S.project_key || S.project || "";
-    const d = await fetch("/api/desk/knowledge?project=" + encodeURIComponent(project)).then(r => r.ok ? r.json() : null).catch(() => null);
+    const d = await fetch("/api/desk/knowledge?hud=1&project=" + encodeURIComponent(project)).then(r => r.ok ? r.json() : null).catch(() => null);
     let seen = []; try { seen = JSON.parse(localStorage.getItem(MEMO)) || []; } catch {}
     const row = (d?.items || []).find(x => x.state === "pending" && !seen.includes(x.id));
     if (!row || open || asking()) return;
@@ -1529,8 +1537,8 @@
         while (old.nextSibling) old.nextSibling.remove();
         fresh.remove();
         said.append(template.content);
-        said.dataset.html = nextPill;
-      } else set(said, nextPill);
+      } else said.replaceChildren(template.content);
+      said.dataset.html = nextPill;
     }
     strip.classList.toggle("apart", !!soloHTML && (aimed ? aimed[0] !== "@" : !!shownAgent && !seats.includes(shownAgent)));
     set(askEl, askHTML());
@@ -1611,6 +1619,7 @@
   function stirred() {
     const l = news(), now = Date.now(), was = told0, known = jobs.length || was;
     const run = new Set(S.running.filter(r => !r.queued).map(r => r.id)), state = new Map(jobs.map(j => [j.id, j.state]));
+    for (const [id, at] of workedAt) if (now - at >= 120000) workedAt.delete(id);
     const busy = S.agents.filter(a => a.state === "working"), woke = busy.find(a => !(now - workedAt.get(a.id) < 120000)); // 思考间隙里会短暂显示成没在干活，两分钟内回来不算重新开工
     for (const a of busy) workedAt.set(a.id, now);
     told0 = { news: known ? new Set(l.map(j => j.id)) : null, run, state };
@@ -1631,9 +1640,24 @@
   // 有人在干活的那几块：玻璃里有一层很淡的光慢慢流动。图只算一次，移动交给系统合成
   function hum() {
     if (document.body.classList.contains("in-rooms")) for (const el of blocks()) {
-      const on = el.classList.contains("strip") ? S.running.length > 0 || !!el.querySelector(".mate:not(.rest)") : !!el.querySelector(".mate:not(.rest)"), had = el.querySelector(":scope > .hum:not(.bye)");
-      if (on && !had) el.prepend(ABWave.hum(dock !== "top"));
-      else if (!on && had) { had.classList.add("bye"); setTimeout(() => had.remove(), 900); }
+      const on = (el.classList.contains("strip") && S.running.length) || el.querySelector(".mate:not(.rest)");
+      const side = dock !== "top";
+      let glow = el.querySelector(":scope > .hum");
+      if (glow && glow.side !== side) {
+        clearTimeout(glow.exitTimer);
+        glow.remove();
+        glow = null;
+      }
+      if (on && !glow) el.prepend(ABWave.hum(side));
+      else if (on && glow?.exitTimer) {
+        // 淡出期间再次开工：从当前亮度接续，不叠加多层微光。
+        clearTimeout(glow.exitTimer);
+        glow.exitTimer = 0;
+        glow.classList.remove("bye");
+      } else if (!on && glow && !glow.exitTimer) {
+        glow.classList.add("bye");
+        glow.exitTimer = setTimeout(() => glow.remove(), 900);
+      }
     }
   }
   // 条形和每块玻璃变长变短、有人来有人走：从原来的样子滑到新样子。先记下此刻多宽，排好版再从那里走过去，
@@ -1644,45 +1668,61 @@
   function grab() {
     pill.querySelectorAll("[data-live]:not(.wave, .hum)").forEach(x => x.remove());
     pill.classList.remove("gliding");
-    if (open || !document.body.classList.contains("in-rooms") || island.classList.contains("closing")) { for (const g of gliding.values()) g.anim.cancel(); gliding.clear(); return null; }
-    const top = dock === "top", was = new Map();
-    let prev = null;
-    for (const el of blocks()) { const r = el.getBoundingClientRect(); was.set(el, { size: top ? r.width : r.height, prev, html: el.outerHTML }); prev = el; }
-    for (const [el, g] of gliding) { g.at = g.anim.currentTime; g.anim.cancel(); if (!el.isConnected) gliding.delete(el); }
-    was.dock = dock;
+    const was = open || !document.body.classList.contains("in-rooms") || island.classList.contains("closing") ? null : new Map();
+    if (was) {
+      was.dock = dock;
+      let prev = null;
+      for (const el of blocks()) {
+        const r = el.getBoundingClientRect();
+        was.set(el, { size: dock === "top" ? r.width : r.height, prev });
+        prev = el;
+      }
+    }
+    for (const [el, { anim, from, to }] of gliding) {
+      // 只传递进度和关键帧，不把上轮的 Animation、回调或 DOM 快照传给下一轮。
+      const w = was?.get(el);
+      if (w) w.motion = { from, to, at: anim.currentTime };
+      anim.onfinish = null;
+      anim.cancel();
+      anim.effect = null;
+    }
+    gliding.clear();
     return was;
   }
+  // 回调独立于 glide 的临时布局表，连续打断时也不会串起历次布局。
+  function startGlide(el, from, to, side, at) {
+    const anim = el.animate([from, to], GLIDE);
+    if (at != null) anim.currentTime = at;
+    gliding.set(el, { anim, to: to[side], from });
+    pill.classList.add("gliding");
+    anim.onfinish = () => {
+      anim.onfinish = null;
+      if (gliding.get(el)?.anim !== anim) return;
+      gliding.delete(el);
+      if (el.hasAttribute("data-live")) el.remove();
+      if (!gliding.size) pill.classList.remove("gliding");
+    };
+  }
   function glide(was, talk) {
-    const old = new Map(gliding); gliding.clear();
-    if (!was || was.dock !== dock || open || !document.body.classList.contains("in-rooms") || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (!was || was.dock !== dock || open || !document.body.classList.contains("in-rooms") || still.matches) return;
     const side = dock === "top" ? "width" : "height", pads = dock === "top" ? ["paddingLeft", "paddingRight", "marginRight"] : ["paddingTop", "paddingBottom", "marginBottom"];
     const gone = { [side]: "0px", [pads[0]]: "0px", [pads[1]]: "0px", [pads[2]]: "-6px", opacity: 0, overflow: "hidden" };
-    const run = (el, from, to, g) => {
-      const anim = el.animate([from, to], GLIDE);
-      if (g) anim.currentTime = g.at;
-      const item = { anim, to: to[side], from };
-      gliding.set(el, item); pill.classList.add("gliding");
-      anim.onfinish = () => { if (gliding.get(el) === item) gliding.delete(el); if (!gliding.size) pill.classList.remove("gliding"); };
-      return anim;
-    };
     const now = blocks(), sizes = now.map(el => { const r = el.getBoundingClientRect(); return dock === "top" ? r.width : r.height; });
     now.forEach((el, i) => {
-      const w = was.get(el), to = sizes[i] + "px", g = old.get(el);
-      if (!w) run(el, gone, { [side]: to, overflow: "hidden" });
-      else if (g && g.to === to) run(el, g.from, { [side]: to }, g);
-      else if (Math.abs(w.size - sizes[i]) > .5) run(el, { [side]: w.size + "px" }, { [side]: to });
+      const w = was.get(el), to = sizes[i] + "px", g = w?.motion;
+      if (!w) startGlide(el, gone, { [side]: to, overflow: "hidden" }, side);
+      else if (g && g.to === to) startGlide(el, g.from, { [side]: to }, side, g.at);
+      else if (Math.abs(w.size - sizes[i]) > .5) startGlide(el, { [side]: w.size + "px" }, { [side]: to }, side);
     });
-    for (const [el, w] of was) { // 走了的人：原地收窄再消失，旁边的慢慢补上
+    for (const [el, w] of was) { // 只在确实退场时复制节点，平时不序列化整条玻璃和微光图片。
       if (el.isConnected || !(w.size > 1)) continue;
-      const t = document.createElement("template"); t.innerHTML = w.html;
-      const ghost = t.content.firstElementChild; ghost.dataset.live = ""; ghost.inert = true;
+      const ghost = el.cloneNode(true); ghost.dataset.live = ""; ghost.inert = true;
       const rooms = pill.querySelector(":scope > .rooms");
       if (w.prev?.isConnected && w.prev.parentNode === rooms) w.prev.after(ghost); else rooms.prepend(ghost);
-      const a = run(ghost, { [side]: w.size + "px", opacity: 1, overflow: "hidden" }, gone), end = a.onfinish;
-      a.onfinish = () => { end(); ghost.remove(); };
+      startGlide(ghost, { [side]: w.size + "px", opacity: 1, overflow: "hidden" }, gone, side);
     }
     if (talk) for (const x of pill.querySelectorAll(":scope > .strip > .said > *")) x.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: "ease-out" });
-    lens(480);
+    if (gliding.size) lens(480);
   }
 
   // ---------- 交互 ----------
@@ -2027,10 +2067,36 @@
     es.onmessage = e => onState(JSON.parse(e.data));
     es.onerror = () => { if (!S) { pill.innerHTML = `<span class="txt">agentbus <span>正在连接本地服务…</span></span>`; layout(); } };
   }
-  const tick = () => document.querySelectorAll("[data-since]").forEach(e => {
-    const s = Date.now() / 1000 - Number(e.dataset.since);
-    e.textContent = dock !== "top" && s >= 3600 && pill.contains(e) ? s < 60000 ? Math.floor(s / 60) + "分" : Math.floor(s / 3600) + "时" : clock(s); // 侧边只有 34 宽，满一小时改写分钟
-  });
+  // WebKit 每秒重绘文字会一直保留图形工作区。秒数预排成一列，换秒只移动合成层。
+  // 分钟、小时和实际经过时间仍用同一份时钟，睡眠唤醒和轮换任务后无需补帧。
+  const secondsList = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, "0")).join("\n");
+  function pillClock(el, text) {
+    const prefix = text.slice(0, -2), seconds = text.slice(-2);
+    if (!el.lastElementChild) {
+      el.innerHTML = '<span></span><span class="clock-seconds"><span hidden></span><span class="clock-strip" aria-hidden="true"></span></span>';
+      el.lastElementChild.lastElementChild.dataset.rows = secondsList;
+      el.setAttribute("role", "timer");
+    }
+    if (el.firstElementChild.textContent !== prefix) el.firstElementChild.textContent = prefix;
+    const slot = el.lastElementChild;
+    slot.firstElementChild.textContent = seconds;
+    slot.lastElementChild.style.transform = "translate3d(0," + (-Number(seconds) * 100 / 60) + "%,0)";
+    el.setAttribute("aria-label", text);
+  }
+  function tick() {
+    const now = Date.now() / 1000;
+    for (const e of (open ? panel : pill).querySelectorAll("[data-since]")) {
+      const s = now - Number(e.dataset.since);
+      const small = !open && dock !== "top" && s >= 3600;
+      const text = small ? s < 60000 ? Math.floor(s / 60) + "分" : Math.floor(s / 3600) + "时" : clock(s);
+      if (e.textContent === text) continue;
+      if (!open && !small && /:\d\d$/.test(text)) pillClock(e, text);
+      else {
+        e.removeAttribute("role"); e.removeAttribute("aria-label");
+        e.textContent = text;
+      }
+    }
+  }
   window.__stageTick = () => { if (troupe() && !open) layout(); }; // 小人上场 / 退场后窗口跟着变大变小
   setInterval(() => { if (S && !idleHidden && (open || S.running.length || directSince.size)) tick(); }, 1000);
   // 环绕的点：4.2 秒一圈，同时轻轻亮暗。交给系统逐帧转（60 帧），网页这边不用一格一格推，实测几乎不加占用。
@@ -2041,15 +2107,22 @@
   const loop = (x, keys, duration, easing = "linear") => x.animate(keys, { duration, easing, iterations: Infinity });
   // 点一旦被藏起来（展开面板时胶囊整个收走）或搬了位置（头像重新排队），系统会丢掉它的逐帧转动，却仍当作在转，
   // 之后只剩每秒 8 格。所以藏起、搬动时当场撤掉，重新露面再交给系统；角度按统一时刻算，接着原来的位置走
-  const dropOrb = x => { const m = orbs.get(x); if (m) { m.turn.cancel(); m.glow.cancel(); orbs.delete(x); } };
+  function dropOrb(x) {
+    const m = orbs.get(x);
+    if (!m) return;
+    m.turn.cancel(); m.glow.cancel();
+    m.turn.effect = m.glow.effect = null;
+    orbs.delete(x);
+  }
   const orbSeen = new ResizeObserver(list => { for (const e of list) if (!e.contentRect.width) dropOrb(e.target); spinOrbs(); });
   function spinOrbs() {
     // 歇下来的人：界面沿用同一个点，只是变灰，得把转动停掉，顺势滑回原位停住
     for (const x of document.querySelectorAll(".sess:not(.live) > .orb")) {
       const m = orbs.get(x);
+      orbSeen.unobserve(x);
       if (!m) continue;
       const at = (m.turn.currentTime || 0) % ORB_MS / ORB_MS;
-      m.turn.cancel(); m.glow.cancel(); orbs.delete(x);
+      dropOrb(x);
       if (!still.matches) x.animate([{ transform: `rotate(${at * 360}deg)` }, { transform: "rotate(360deg)" }], { duration: 300 + 700 * (1 - at), easing: "cubic-bezier(.2,.6,.3,1)" });
     }
     for (const x of document.querySelectorAll(".sess.live > .orb")) {
@@ -2062,11 +2135,22 @@
       if (m.steady !== steady) { m.steady = steady; if (steady) { m.glow.pause(); m.glow.currentTime = 0; } else { m.glow.play(); m.glow.startTime = 0; } }
     }
   }
-  setInterval(spinOrbs, 125);
+  still.addEventListener("change", spinOrbs);
   setTimeout(() => ABWave.warm(), 4000);
   new MutationObserver(list => {
-    for (const r of list) for (const n of r.addedNodes) if (n.nodeType === 1) { if (n.matches(".orb")) dropOrb(n); else n.querySelectorAll(".orb").forEach(dropOrb); }
-    spinOrbs();
-  }).observe(island, { childList: true, subtree: true }); // 刚画出来的当场摆到位，不从起点闪一下
+    let changed = false;
+    for (const r of list) {
+      if (r.type === "attributes") changed = true;
+      for (const n of r.removedNodes) if (n.nodeType === 1) {
+        for (const x of n.matches(".orb") ? [n] : n.querySelectorAll(".orb")) {
+          orbSeen.unobserve(x);
+          dropOrb(x);
+          changed = true;
+        }
+      }
+      for (const n of r.addedNodes) if (n.nodeType === 1) changed = true;
+    }
+    if (changed) spinOrbs();
+  }).observe(island, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-ocx"] }); // 刚画出来的当场摆到位，不从起点闪一下
   connect();
 })();

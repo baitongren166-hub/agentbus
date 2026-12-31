@@ -439,8 +439,13 @@ void main() {
     const ctx = c.getContext("2d"); ctx.setTransform(k, 0, 0, k, -box.left * k, -box.top * k);
     const shade = getComputedStyle(host).textShadow.match(/^(rgba?\([^)]*\)) ([-\d.]+)px ([-\d.]+)px ([-\d.]+)px/);
     if (shade) { ctx.shadowColor = shade[1]; ctx.shadowOffsetX = shade[2] * k; ctx.shadowOffsetY = shade[3] * k; ctx.shadowBlur = shade[4] * k; }
-    for (const n of host.children) draw(ctx, n, { right: Infinity });
-    c.remove();
+    host.classList.add("capturing");
+    try {
+      for (const n of host.children) draw(ctx, n, { right: Infinity });
+    } finally {
+      host.classList.remove("capturing");
+      c.remove();
+    }
     return { canvas: c, w: box.width, h: box.height };
   }
 
@@ -597,6 +602,7 @@ void main() {
   }
   function hum(side) {
     const el = document.createElement("i"); el.className = "hum"; el.dataset.live = ""; el.setAttribute("aria-hidden", "true");
+    el.side = side;
     for (const second of [false, true]) { const m = document.createElement("i"); m.style.backgroundImage = mist(side, second); el.append(m); }
     return el;
   }

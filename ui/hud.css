@@ -46,6 +46,13 @@ body.hud-hidden .island, body.hud-hidden .peek-wing { display: none !important; 
 .clock { font: 650 11.5px var(--round); color: var(--st-working); font-variant-numeric: tabular-nums; }
 /* 收起时按正文宽度调整原生窗口。圆体数字宽度随秒数改变，计时使用等宽数字。 */
 .pill .clock {font-family:ui-monospace, 'SF Mono', Menlo, monospace;font-size:11px;letter-spacing:-.035em}
+.pill .clock-seconds { display: inline-block; position: relative; vertical-align: top; overflow: hidden; }
+.pill .clock-seconds::before { content: "00"; visibility: hidden; }
+.pill .clock-strip { position: absolute; left: 0; top: 0; white-space: pre; will-change: transform; }
+.pill .clock-strip::before { content: attr(data-rows); }
+/* 光波截图时用同一时刻的实际秒数，保持原有字形和阴影。 */
+.pill .capturing .clock-seconds > [hidden] { display: inline !important; }
+.pill .capturing .clock-seconds::before, .pill .capturing .clock-strip { display: none; }
 .gold { color: var(--gold); }
 
 /* ---------- 收起：胶囊 ---------- */
